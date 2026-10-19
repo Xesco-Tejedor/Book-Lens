@@ -53,6 +53,7 @@ a{color:var(--ac)}
     <div class="note">También puedes arrastrarla aquí</div>
     <img id="preview" alt="" hidden>
   </div>
+  <p class="note">Si subes una foto, se envía a un servicio de IA de terceros para leerla. No subas imágenes con personas ni datos personales.</p>
   <input type="file" id="file" accept="image/*" capture="environment" hidden>
   <p class="status" id="status" role="status"></p>
 </div>
@@ -77,6 +78,7 @@ a{color:var(--ac)}
   <div id="liblist"></div>
 </div>
 <p class="note">Datos de <a href="https://openlibrary.org" target="_blank" rel="noopener">Open Library</a> y Google Books. El reconocimiento de la portada usa Gemini (o, si está saturado, OpenRouter con un modelo gratuito): la imagen se envía a ese servicio para analizarla.</p>
+<p class="note">Prototipo de uso gratuito. Se ofrece tal cual, sin garantía de que los resultados sean completos o exactos. Comprueba siempre la fuente original.</p>
 </main>
 
 <script>
@@ -263,11 +265,21 @@ async function searchText(q) {
   catch (e) { status(e.message || "Error de búsqueda.", true); }
 }
 
+function dedupeBooks(list) {
+  const seen = new Set();
+  return list.filter(b => {
+    if (!b || !b.title) return false;
+    const k = b.title.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim() + "|" + ((b.authors && b.authors[0]) || "").toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k); return true;
+  });
+}
+
 async function lookup({ isbn, title, author }, how) {
   let books = [];
-  if (isbn) books = await olIsbn(isbn);
-  if (!books.length) books = await olSearch(isbn ? isbn : title, isbn ? null : author);
-  if (!books.length) books = await gbSearch(isbn ? "isbn:" + isbn : [title, author].filter(Boolean).join(" "));
+  if (isbn) books = dedupeBooks(await olIsbn(isbn));
+  if (!books.length) books = dedupeBooks(await olSearch(isbn ? isbn : title, isbn ? null : author)).slice(0, 6);
+  if (!books.length) books = dedupeBooks(await gbSearch(isbn ? "isbn:" + isbn : [title, author].filter(Boolean).join(" ")));
   if (!books.length) { status("No se encontraron resultados.", true); return; }
   status(`${books.length} resultado${books.length > 1 ? "s" : ""}.`);
   render(books);
@@ -291,7 +303,7 @@ async function olIsbn(isbn) {
 }
 
 async function olSearch(q, author) {
-  const p = new URLSearchParams({ limit: "6", fields: "key,title,author_name,first_publish_year,publisher,isbn,number_of_pages_median,cover_i,subject,language" });
+  const p = new URLSearchParams({ limit: "12", fields: "key,title,author_name,first_publish_year,publisher,isbn,number_of_pages_median,cover_i,subject,language" });
   p.set(author ? "title" : "q", q); if (author) p.set("author", author);
   const r = await fetch("https://openlibrary.org/search.json?" + p);
   if (!r.ok) return [];
