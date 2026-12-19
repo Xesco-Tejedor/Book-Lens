@@ -3,13 +3,19 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Book-Lens · Ficha bibliográfica desde la portada</title>
+<title>Book-Lens · Fotos de libros y escáner ISBN</title>
+<meta name="theme-color" content="#10151c">
+<meta name="apple-mobile-web-app-title" content="Book-Lens">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/book-lens-32.png">
+<link rel="icon" type="image/svg+xml" sizes="any" href="icons/book-lens.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/book-lens-180.png">
+<link rel="manifest" href="manifest.webmanifest">
 <style>
 :root{--bg:#10151c;--card:#18202b;--line:#2a3646;--tx:#e8edf3;--mu:#9aa8b8;--ac:#4cc2a5;--er:#ff8a80}
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--tx);line-height:1.5}
 main{max-width:860px;margin:0 auto;padding:24px 16px 60px}
-h1{margin:0 0 4px;font-size:1.8rem}h1 span{color:var(--ac)}
+h1{display:flex;align-items:center;gap:10px;margin:0 0 4px;font-size:1.8rem}h1 img{width:42px;height:42px;flex:none}h1 span{color:var(--ac)}
 .sub{color:var(--mu);margin:0 0 20px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
 .drop{border:2px dashed var(--line);border-radius:12px;padding:26px;text-align:center;cursor:pointer}
@@ -35,13 +41,24 @@ a{color:var(--ac)}
 .note{color:var(--mu);font-size:.85rem}
 .lib-item{display:flex;gap:8px;justify-content:space-between;align-items:baseline;padding:8px 0;border-top:1px solid var(--line)}
 .lib-item button{background:transparent;color:var(--er);padding:2px 8px;font-size:1rem}
+#status:empty{display:none}
+.isbn-tools{border-bottom:1px solid var(--line);margin-bottom:14px;padding-bottom:14px}
+.isbn-tools .note{margin:6px 0 10px}
+.isbn-tools .status{margin:8px 0 0}
+.isbn-tools .status:empty{margin:0;min-height:0}
+.isbn-live{margin-top:12px}
+.isbn-view{position:relative;width:100%;max-width:550px;margin:0 0 10px;aspect-ratio:4 / 3;overflow:hidden;border-radius:8px;background:#0d1219}
+.isbn-view video{display:block;width:100%;height:100%;object-fit:contain}
+.isbn-guide{position:absolute;left:9%;right:9%;top:36%;bottom:36%;border:2px solid var(--ac);border-radius:8px;box-shadow:0 0 0 1px #06241c;pointer-events:none}
+.isbn-guide:after{content:"";position:absolute;left:4%;right:4%;top:50%;border-top:1px solid var(--ac);opacity:.8}
 @media(max-width:520px){.book{grid-template-columns:1fr}}
+@media(max-width:390px){#form input{min-width:0}}
 </style>
 </head>
 <body>
 <main>
-<h1>Book<span>-Lens</span></h1>
-<p class="sub">Haz una foto a la portada de un libro y obtén su ficha bibliográfica. Prototipo.</p>
+<h1><img src="icons/book-lens.svg" alt="" width="42" height="42"><b>Book<span>-Lens</span></b></h1>
+<p class="sub">Busca la ficha de un libro por texto, por foto de la portada o por código de barras. Prototipo.</p>
 
 <div class="card">
   <div class="row" style="margin-bottom:12px" role="group" aria-label="Modo">
@@ -59,9 +76,26 @@ a{color:var(--ac)}
 </div>
 
 <div class="card">
-  <label class="lb" for="q">O busca por ISBN, título o autor</label>
+  <section class="isbn-tools" aria-labelledby="isbn-title">
+    <strong id="isbn-title">ISBN de la contraportada</strong>
+    <p class="note" id="isbn-help">Escanea las barras o elige una foto. Solo se consulta el ISBN; las imágenes no salen del navegador.</p>
+    <div class="row">
+      <button type="button" id="isbn-camera" aria-expanded="false" aria-controls="isbn-live" aria-describedby="isbn-help">Escanear código de barras</button>
+      <button type="button" class="sec" id="isbn-image">Leer de una foto</button>
+    </div>
+    <input type="file" id="isbn-file" accept="image/*" hidden>
+    <div id="isbn-live" class="isbn-live" hidden>
+      <div class="isbn-view" aria-hidden="true">
+        <video id="isbn-video" autoplay muted playsinline></video>
+        <span class="isbn-guide"></span>
+      </div>
+      <button type="button" class="sec" id="isbn-cancel">Cerrar cámara</button>
+    </div>
+    <p id="isbn-message" class="status" role="status" aria-live="polite"></p>
+  </section>
+  <label class="lb" for="q">Busca por ISBN, título o autor</label>
   <form class="row" id="form">
-    <input type="text" id="q" placeholder="9788437604947 o «Rayuela Cortázar»">
+    <input type="text" id="q" placeholder="9788437604947 o Rayuela">
     <button type="submit">Buscar</button>
   </form>
 </div>
@@ -129,6 +163,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 
 let mode = "cover";
 function setMode(m) {
+  cancelBarcodeSearch();
   mode = m;
   $("m-cover").setAttribute("aria-pressed", m === "cover"); $("m-spines").setAttribute("aria-pressed", m === "spines");
   $("droptxt").textContent = m === "cover" ? "Toca para hacer una foto o elegir una imagen de la portada" : "Toca para hacer una foto de la estantería (lomos legibles, bien iluminados)";
@@ -165,6 +200,7 @@ function shrink(f, max = 1600) {
 }
 
 async function handleFile(f) {
+  cancelBarcodeSearch();
   $("result").innerHTML = "";
   try {
     status("Preparando la imagen…");
@@ -258,11 +294,64 @@ async function handleSpines(b64) {
 
 function cleanIsbn(s) { const d = s.replace(/[\s-]/g, ""); return /^(\d{9}[\dXx]|\d{13})$/.test(d) ? d : null; }
 
+let barcodeSearch;
+function cancelBarcodeSearch() { barcodeSearch?.abort(); barcodeSearch = undefined; }
 async function searchText(q) {
+  cancelBarcodeSearch();
   $("result").innerHTML = "";
   const isbn = cleanIsbn(q);
   try { status("Buscando…"); await lookup(isbn ? { isbn } : { title: q }); }
   catch (e) { status(e.message || "Error de búsqueda.", true); }
+}
+
+// An optical scan identifies one edition. Do not return a fuzzy title match.
+async function searchBarcode(isbn) {
+  cancelBarcodeSearch();
+  const controller = new AbortController();
+  barcodeSearch = controller;
+  const message = $("isbn-message");
+  const update = (text, error = false) => {
+    if (controller.signal.aborted) return;
+    message.textContent = text;
+    message.classList.toggle("err", error);
+  };
+  const isbn10 = isbn.startsWith("978") ? toIsbn10(isbn) : null;
+  const isExact = book => [isbn, isbn10].filter(Boolean).includes(cleanIsbn(String(book.isbn || ""))?.toUpperCase());
+  $("result").innerHTML = "";
+  status("");
+  update(`ISBN leído: ${isbn}. Buscando la ficha…`);
+  let serviceFailed = false;
+  async function get(source) {
+    const local = new AbortController();
+    const abort = () => local.abort();
+    const timeout = setTimeout(abort, 9000);
+    controller.signal.addEventListener("abort", abort, { once: true });
+    try { return await source(local.signal); }
+    catch { if (!controller.signal.aborted) serviceFailed = true; return []; }
+    finally { clearTimeout(timeout); controller.signal.removeEventListener("abort", abort); }
+  }
+  try {
+    let books = await get(signal => olIsbn(isbn, signal));
+    if (!books.length && !controller.signal.aborted) {
+      books = (await get(signal => gbSearch(`isbn:${isbn}`, signal))).filter(isExact);
+    }
+    if (controller.signal.aborted) return;
+    books = dedupeBooks(books);
+    if (!books.length) {
+      update(serviceFailed ? `ISBN leído: ${isbn}. No se pudo completar la consulta. Puedes reintentar con «Buscar».` : `ISBN leído: ${isbn}. No hay una ficha confirmada para esta edición en las fuentes consultadas.`, true);
+      return;
+    }
+    render(books.map(book => ({ ...book, isbn })));
+    update(`ISBN leído: ${isbn}. Ficha encontrada.`);
+  } finally {
+    if (barcodeSearch === controller) barcodeSearch = undefined;
+  }
+}
+
+function toIsbn10(isbn) {
+  const base = isbn.slice(3, 12);
+  const check = (11 - [...base].reduce((sum, digit, i) => sum + Number(digit) * (10 - i), 0) % 11) % 11;
+  return base + (check === 10 ? "X" : check);
 }
 
 function dedupeBooks(list) {
@@ -286,9 +375,9 @@ async function lookup({ isbn, title, author }, how) {
   if (how && libAdd(books[0], how)) status(`${books.length} resultado${books.length > 1 ? "s" : ""}. Guardado en tu biblioteca.`);
 }
 
-async function olIsbn(isbn) {
-  const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
-  if (!r.ok) return [];
+async function olIsbn(isbn, signal) {
+  const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`, { signal });
+  if (!r.ok) { if (signal) throw new Error(`Open Library: ${r.status}`); return []; }
   const j = await r.json(), d = j["ISBN:" + isbn];
   if (!d) return [];
   return [{
@@ -317,9 +406,9 @@ async function olSearch(q, author) {
   }));
 }
 
-async function gbSearch(q) {
-  const r = await fetch("https://www.googleapis.com/books/v1/volumes?maxResults=6&q=" + encodeURIComponent(q));
-  if (!r.ok) return [];
+async function gbSearch(q, signal) {
+  const r = await fetch("https://www.googleapis.com/books/v1/volumes?maxResults=6&q=" + encodeURIComponent(q), { signal });
+  if (!r.ok) { if (signal) throw new Error(`Google Books: ${r.status}`); return []; }
   const j = await r.json();
   return (j.items || []).map(i => { const v = i.volumeInfo || {}; const ids = v.industryIdentifiers || [];
     return { title: v.title + (v.subtitle ? ": " + v.subtitle : ""), authors: v.authors || [], publisher: v.publisher,
@@ -340,5 +429,7 @@ function render(books) {
   $("result").querySelectorAll(".alts button").forEach(btn => btn.onclick = () => { const i = +btn.dataset.i; render([books[i], ...books.filter((_, k) => k !== i)]); window.scrollTo({ top: 0, behavior: "smooth" }); });
 }
 </script>
+<script src="vendor/zxing-ean13.min.js"></script>
+<script src="barcode.js"></script>
 </body>
 </html>
