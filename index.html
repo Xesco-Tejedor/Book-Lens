@@ -104,7 +104,7 @@ a{color:var(--ac)}
 
 <div class="card" id="lib">
   <strong id="libtitle">Mi biblioteca</strong>
-  <p class="note">Los libros identificados con foto se guardan aquí, en este navegador, sin duplicados.</p>
+  <p class="note">Los libros identificados por foto o código de barras se guardan aquí, en este navegador, sin duplicados.</p>
   <div class="row" style="margin-bottom:8px">
     <button type="button" id="lib-csv">Descargar CSV</button>
     <button type="button" class="sec" id="lib-clear">Vaciar</button>
@@ -127,15 +127,26 @@ const GEMINI_MODEL = "gemini-3.8-flash";
 // Biblioteca: libros identificados, guardados en localStorage.
 const LIB_KEY = "booklens.library.v1";
 const libLoad = () => { try { return JSON.parse(localStorage.getItem(LIB_KEY)) || []; } catch { return []; } };
-const libSave = l => { try { localStorage.setItem(LIB_KEY, JSON.stringify(l)); } catch {} };
-const libKey = b => b.isbn ? "i:" + String(b.isbn).replace(/[\s-]/g, "") : "t:" + ((b.title || "") + "|" + (b.authors || []).join(",")).toLowerCase().replace(/\s+/g, " ").trim();
+const libSave = l => { try { localStorage.setItem(LIB_KEY, JSON.stringify(l)); return true; } catch { return false; } };
+function libraryIsbn(value) {
+  const isbn = String(value || "").replace(/[\s-]/g, "").toUpperCase();
+  if (!/^\d{9}[\dX]$/.test(isbn)) return isbn;
+  const total = [...isbn].reduce((sum, digit, i) => sum + (digit === "X" ? 10 : Number(digit)) * (10 - i), 0);
+  if (total % 11) return isbn;
+  const base = "978" + isbn.slice(0, 9);
+  const sum = [...base].reduce((sum, digit, i) => sum + Number(digit) * (i % 2 ? 3 : 1), 0);
+  return base + (10 - sum % 10) % 10;
+}
+const libKey = b => b.isbn ? "i:" + libraryIsbn(b.isbn) : "t:" + ((b.title || "") + "|" + (b.authors || []).join(",")).toLowerCase().replace(/\s+/g, " ").trim();
+const libContains = (l, key) => l.some(x => x.key === key || (key.startsWith("i:") && x.isbn && libKey(x) === key));
 function libAdd(b, how, conf) {
   if (!b || !b.title) return false;
   const l = libLoad(), k = libKey(b);
-  if (l.some(x => x.key === k)) return false;
+  if (libContains(l, k)) return false;
   l.push({ key: k, title: b.title, authors: b.authors || [], publisher: b.publisher || "", year: b.year || "", isbn: b.isbn || "",
     pages: b.pages || "", source: b.source || "", url: b.url || "", how: how || "", conf: conf || "", added: new Date().toISOString() });
-  libSave(l); libRender(); return true;
+  if (!libSave(l)) return false;
+  libRender(); return true;
 }
 function libRender() {
   const l = libLoad();
@@ -341,8 +352,16 @@ async function searchBarcode(isbn) {
       update(serviceFailed ? `ISBN leído: ${isbn}. No se pudo completar la consulta. Puedes reintentar con «Buscar».` : `ISBN leído: ${isbn}. No hay una ficha confirmada para esta edición en las fuentes consultadas.`, true);
       return;
     }
-    render(books.map(book => ({ ...book, isbn })));
-    update(`ISBN leído: ${isbn}. Ficha encontrada.`);
+    const editions = books.map(book => ({ ...book, isbn }));
+    render(editions);
+    const book = editions[0];
+    if (libContains(libLoad(), libKey(book))) {
+      update(`ISBN leído: ${isbn}. Este libro ya está en tu biblioteca.`);
+    } else if (libAdd(book, "código de barras")) {
+      update(`ISBN leído: ${isbn}. Guardado en «Mi biblioteca».`);
+    } else {
+      update(`ISBN leído: ${isbn}. Ficha encontrada, pero el navegador no ha podido guardarla en «Mi biblioteca».`, true);
+    }
   } finally {
     if (barcodeSearch === controller) barcodeSearch = undefined;
   }
@@ -379,7 +398,7 @@ async function olIsbn(isbn, signal) {
   const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`, { signal });
   if (!r.ok) { if (signal) throw new Error(`Open Library: ${r.status}`); return []; }
   const j = await r.json(), d = j["ISBN:" + isbn];
-  if (!d) return [];
+  if (typeof d?.title !== "string" || !d.title.trim()) return [];
   return [{
     title: d.title + (d.subtitle ? ": " + d.subtitle : ""),
     authors: (d.authors || []).map(a => a.name),
@@ -411,7 +430,7 @@ async function gbSearch(q, signal) {
   if (!r.ok) { if (signal) throw new Error(`Google Books: ${r.status}`); return []; }
   const j = await r.json();
   return (j.items || []).map(i => { const v = i.volumeInfo || {}; const ids = v.industryIdentifiers || [];
-    return { title: v.title + (v.subtitle ? ": " + v.subtitle : ""), authors: v.authors || [], publisher: v.publisher,
+    return { title: typeof v.title === "string" && v.title.trim() ? v.title + (v.subtitle ? ": " + v.subtitle : "") : "", authors: v.authors || [], publisher: v.publisher,
       year: v.publishedDate, pages: v.pageCount, isbn: (ids.find(x => x.type === "ISBN_13") || ids[0] || {}).identifier,
       subjects: v.categories || [], cover: v.imageLinks?.thumbnail?.replace("http:", "https:"), url: v.infoLink, source: "Google Books" }; });
 }
