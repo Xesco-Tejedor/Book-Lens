@@ -30,8 +30,9 @@ button:disabled{opacity:.5;cursor:wait}
 input[type=text]{flex:1;min-width:200px;padding:10px;border-radius:8px;border:1px solid var(--line);background:#0d1219;color:var(--tx);font-size:1rem}
 label.lb{display:block;color:var(--mu);font-size:.85rem;margin-bottom:6px}
 .status{color:var(--mu);min-height:1.4em}.status.err{color:var(--er)}
-.book{display:grid;grid-template-columns:130px 1fr;gap:16px}
-.book img{width:130px;border-radius:6px;background:#0d1219}
+.book{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;overflow-wrap:anywhere}
+.book:has(>img:not([hidden])){grid-template-columns:130px minmax(0,1fr)}
+.book img{width:130px;max-width:100%;border-radius:6px;background:#0d1219}
 .book h2{margin:0 0 4px}
 dl{margin:10px 0 0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px}
 dt{color:var(--mu)}dd{margin:0}
@@ -39,8 +40,8 @@ a{color:var(--ac)}
 .alts{list-style:none;padding:0;margin:0}.alts li{padding:8px 0;border-top:1px solid var(--line)}
 .alts button{all:unset;cursor:pointer;color:var(--ac)}
 .note{color:var(--mu);font-size:.85rem}
-.lib-item{display:flex;gap:8px;justify-content:space-between;align-items:baseline;padding:8px 0;border-top:1px solid var(--line)}
-.lib-item button{background:transparent;color:var(--er);padding:2px 8px;font-size:1rem}
+.lib-item-actions{display:flex;justify-content:flex-end;margin-top:12px}
+.lib-item-actions button{color:var(--er)}
 #status:empty{display:none}
 .isbn-tools{border-bottom:1px solid var(--line);margin-bottom:14px;padding-bottom:14px}
 .isbn-tools .note{margin:6px 0 10px}
@@ -51,7 +52,7 @@ a{color:var(--ac)}
 .isbn-view video{display:block;width:100%;height:100%;object-fit:contain}
 .isbn-guide{position:absolute;left:9%;right:9%;top:36%;bottom:36%;border:2px solid var(--ac);border-radius:8px;box-shadow:0 0 0 1px #06241c;pointer-events:none}
 .isbn-guide:after{content:"";position:absolute;left:4%;right:4%;top:50%;border-top:1px solid var(--ac);opacity:.8}
-@media(max-width:520px){.book{grid-template-columns:1fr}}
+@media(max-width:520px){.book:has(>img:not([hidden])){grid-template-columns:minmax(0,1fr)}}
 @media(max-width:390px){#form input{min-width:0}}
 </style>
 </head>
@@ -102,15 +103,18 @@ a{color:var(--ac)}
 
 <div id="result"></div>
 
-<div class="card" id="lib">
-  <strong id="libtitle">Mi biblioteca</strong>
-  <p class="note">Los libros identificados por foto o código de barras se guardan aquí, en este navegador, sin duplicados.</p>
-  <div class="row" style="margin-bottom:8px">
-    <button type="button" id="lib-csv">Descargar CSV</button>
-    <button type="button" class="sec" id="lib-clear">Vaciar</button>
+<section id="lib" aria-labelledby="libtitle">
+  <div class="card">
+    <strong id="libtitle">Mi biblioteca</strong>
+    <p class="note">Los libros identificados por foto o código de barras se guardan aquí, en este navegador, sin duplicados.</p>
+    <div class="row">
+      <button type="button" id="lib-csv">Descargar CSV</button>
+      <button type="button" class="sec" id="lib-clear">Vaciar</button>
+    </div>
+    <p class="note" id="lib-empty" hidden>Aún no hay libros.</p>
   </div>
   <div id="liblist"></div>
-</div>
+</section>
 <p class="note">Datos de <a href="https://openlibrary.org" target="_blank" rel="noopener">Open Library</a> y Google Books. El reconocimiento de la portada usa Gemini (o, si está saturado, OpenRouter con un modelo gratuito): la imagen se envía a ese servicio para analizarla.</p>
 <p class="note">Prototipo de uso gratuito. Se ofrece tal cual, sin garantía de que los resultados sean completos o exactos. Comprueba siempre la fuente original.</p>
 </main>
@@ -144,7 +148,8 @@ function libAdd(b, how, conf) {
   const l = libLoad(), k = libKey(b);
   if (libContains(l, k)) return false;
   l.push({ key: k, title: b.title, authors: b.authors || [], publisher: b.publisher || "", year: b.year || "", isbn: b.isbn || "",
-    pages: b.pages || "", source: b.source || "", url: b.url || "", how: how || "", conf: conf || "", added: new Date().toISOString() });
+    pages: b.pages || "", source: b.source || "", url: b.url || "", cover: b.cover || "", subjects: b.subjects || [],
+    how: how || "", conf: conf || "", added: new Date().toISOString() });
   if (!libSave(l)) return false;
   libRender(); return true;
 }
@@ -152,8 +157,10 @@ function libRender() {
   const l = libLoad();
   $("libtitle").textContent = `Mi biblioteca (${l.length})`;
   $("lib-csv").disabled = !l.length; $("lib-clear").disabled = !l.length;
-  $("liblist").innerHTML = l.length ? l.map((x, i) => `<div class="lib-item"><span><strong>${esc(x.title)}</strong> <span class="note">${esc((x.authors || []).join(", "))}${x.year ? " · " + esc(x.year) : ""}</span></span><button type="button" data-i="${i}" aria-label="Quitar" title="Quitar">×</button></div>`).join("") : '<p class="note">Aún no hay libros.</p>';
-  $("liblist").querySelectorAll("button").forEach(btn => btn.onclick = () => { const l2 = libLoad(); l2.splice(+btn.dataset.i, 1); libSave(l2); libRender(); });
+  $("lib-empty").hidden = !!l.length;
+  $("liblist").innerHTML = l.map((x, i) => bookCard(x, i)).join("");
+  watchCovers($("liblist"));
+  $("liblist").querySelectorAll(".lib-item-actions button").forEach(btn => btn.onclick = () => { const l2 = libLoad(); l2.splice(+btn.dataset.i, 1); libSave(l2); libRender(); });
 }
 function libCsv() {
   const cols = ["titulo","autores","editorial","anio","isbn","paginas","fuente","enlace","identificado_por","fecha_alta"];
@@ -435,16 +442,53 @@ async function gbSearch(q, signal) {
       subjects: v.categories || [], cover: v.imageLinks?.thumbnail?.replace("http:", "https:"), url: v.infoLink, source: "Google Books" }; });
 }
 
+function webUrl(value) {
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) ? url : null;
+  } catch { return null; }
+}
+
+// Older records did not store a cover URL. Recover only by a known edition or ISBN.
+function libraryCover(b, recordUrl) {
+  if (recordUrl?.hostname === "openlibrary.org") {
+    const edition = recordUrl.pathname.match(/^\/books\/(OL\d+M)(?:\/|$)/)?.[1];
+    if (edition) return `https://covers.openlibrary.org/b/olid/${edition}-M.jpg?default=false`;
+  }
+  const isbn = cleanIsbn(String(b.isbn || ""));
+  return isbn ? `https://covers.openlibrary.org/b/isbn/${isbn.toUpperCase()}-M.jpg?default=false` : "";
+}
+
+function watchCovers(root) {
+  root.querySelectorAll(".book > img").forEach(img => {
+    const hidePlaceholder = () => { if (img.naturalWidth <= 1) img.hidden = true; };
+    img.addEventListener("load", hidePlaceholder, { once: true });
+    img.addEventListener("error", () => { img.hidden = true; }, { once: true });
+    if (img.complete) hidePlaceholder();
+  });
+}
+
+function bookCard(b, libraryIndex) {
+  const saved = libraryIndex !== undefined;
+  const row = (k, v) => v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : "";
+  const url = webUrl(b.url);
+  const cover = webUrl(b.cover)?.href.replace(/^http:/, "https:") || (saved ? libraryCover(b, url) : "");
+  const authors = (b.authors || []).join(", ");
+  return `<article class="card book">
+    ${cover ? `<img src="${esc(cover)}" alt="Portada de ${esc(b.title)}" referrerpolicy="no-referrer"${saved ? ' loading="lazy"' : ""}>` : ""}
+    <div><h2>${esc(b.title)}</h2>${authors ? `<div>${esc(authors)}</div>` : ""}
+    <dl>${row("Editorial", b.publisher)}${row("Año", b.year)}${row("Páginas", b.pages)}${row("ISBN", b.isbn)}${row("Temas", (b.subjects || []).join(", "))}${row("Fuente", b.source)}</dl>
+    ${url ? `<p><a href="${esc(url.href)}" target="_blank" rel="noopener">Ver ficha completa</a></p>` : ""}
+    ${saved ? `<div class="lib-item-actions"><button type="button" class="sec" data-i="${libraryIndex}" aria-label="Quitar ${esc(b.title)} de la biblioteca">Quitar</button></div>` : ""}</div></article>`;
+}
+
 function render(books) {
   const [b, ...rest] = books;
-  const row = (k, v) => v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : "";
-  let h = `<div class="card book">${b.cover ? `<img src="${esc(b.cover)}" alt="Portada de ${esc(b.title)}">` : "<div></div>"}
-    <div><h2>${esc(b.title)}</h2><div>${esc(b.authors.join(", "))}</div>
-    <dl>${row("Editorial", b.publisher)}${row("Año", b.year)}${row("Páginas", b.pages)}${row("ISBN", b.isbn)}${row("Temas", (b.subjects || []).join(", "))}${row("Fuente", b.source)}</dl>
-    ${b.url ? `<p><a href="${esc(b.url)}" target="_blank" rel="noopener">Ver ficha completa</a></p>` : ""}</div></div>`;
+  let h = bookCard(b);
   if (rest.length) h += `<div class="card"><strong>Otras coincidencias</strong><ul class="alts">${rest.map((x, i) =>
     `<li><button data-i="${i + 1}">${esc(x.title)}</button> <span class="note">${esc(x.authors.join(", "))} ${x.year ? "· " + esc(x.year) : ""}</span></li>`).join("")}</ul></div>`;
   $("result").innerHTML = h;
+  watchCovers($("result"));
   $("result").querySelectorAll(".alts button").forEach(btn => btn.onclick = () => { const i = +btn.dataset.i; render([books[i], ...books.filter((_, k) => k !== i)]); window.scrollTo({ top: 0, behavior: "smooth" }); });
 }
 </script>
