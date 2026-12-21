@@ -71,7 +71,7 @@ a{color:var(--ac)}
     <div class="note">También puedes arrastrarla aquí</div>
     <img id="preview" alt="" hidden>
   </div>
-  <p class="note">Si subes una foto, se envía a un servicio de IA de terceros para leerla. No subas imágenes con personas ni datos personales.</p>
+  <p class="note">La lectura asistida envía la foto a un servicio de IA. Si no responde, Book-Lens puede leer texto en el propio navegador. No subas imágenes con personas ni datos personales.</p>
   <input type="file" id="file" accept="image/*" capture="environment" hidden>
   <p class="status" id="status" role="status"></p>
 </div>
@@ -116,7 +116,7 @@ a{color:var(--ac)}
   </div>
   <div id="liblist"></div>
 </section>
-<p class="note">Datos de <a href="https://openlibrary.org" target="_blank" rel="noopener">Open Library</a> y Google Books. El reconocimiento de la portada usa Gemini (o, si está saturado, OpenRouter con un modelo gratuito): la imagen se envía a ese servicio para analizarla.</p>
+<p class="note">Datos de <a href="https://openlibrary.org" target="_blank" rel="noopener">Open Library</a> y Google Books. La lectura asistida usa Gemini u OpenRouter. La lectura de respaldo en el navegador no envía la imagen a otro servicio.</p>
 <p class="note">Prototipo de uso gratuito. Se ofrece tal cual, sin garantía de que los resultados sean completos o exactos. Comprueba siempre la fuente original.</p>
 </main>
 
@@ -147,24 +147,27 @@ function libraryIsbn(value) {
 }
 const normalizeBookText = value => String(value || "").toLowerCase().normalize("NFD")
   .replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-const bookNameKey = b => `${normalizeBookText(b.title)}|${(b.authors || []).map(normalizeBookText).join(",")}`;
+const authorsOf = b => Array.isArray(b?.authors) ? b.authors.filter(a => typeof a === "string" && a.trim())
+  : typeof b?.authors === "string" && b.authors.trim() ? [b.authors.trim()] : [];
+const bookNameKey = b => `${normalizeBookText(b.title)}|${authorsOf(b).map(normalizeBookText).join(",")}`;
 const libKey = b => b.isbn ? "i:" + libraryIsbn(b.isbn) : "t:" + bookNameKey(b);
 function saveBooks(entries, how) {
   const l = libLoad();
   const result = { added: 0, updated: 0, existing: 0, failed: false };
+  const records = l.filter(x => x && typeof x === "object" && !Array.isArray(x));
   for (const { book: b, conf } of entries) {
     if (!normalizeBookText(b?.title)) continue;
     const k = libKey(b), name = bookNameKey(b);
-    if (l.some(x => x.key === k || libKey(x) === k)) { result.existing++; continue; }
+    if (records.some(x => x.key === k || libKey(x) === k)) { result.existing++; continue; }
     // Distinct ISBNs are distinct editions. Merge a provisional, ISBN-less record only on title and author.
-    const similar = name.endsWith("|") ? [] : l.filter(x => (!x.isbn || !b.isbn) && bookNameKey(x) === name);
+    const similar = name.endsWith("|") ? [] : records.filter(x => (!x.isbn || !b.isbn) && bookNameKey(x) === name);
     if (!b.isbn && similar.length) { result.existing++; continue; }
     const previous = similar.length === 1 ? similar[0] : null;
-    const record = { key: k, title: b.title, authors: b.authors || [], publisher: b.publisher || "", year: b.year || "", isbn: b.isbn || "",
+    const record = { key: k, title: b.title, authors: authorsOf(b), publisher: b.publisher || "", year: b.year || "", isbn: b.isbn || "",
       pages: b.pages || "", source: b.source || "", url: b.url || "", cover: b.cover || "", subjects: b.subjects || [],
       how: previous?.how || how, conf: conf || "", added: previous?.added || new Date().toISOString() };
-    if (previous) { l[l.indexOf(previous)] = record; result.updated++; }
-    else { l.push(record); result.added++; }
+    if (previous) { l[l.indexOf(previous)] = record; records[records.indexOf(previous)] = record; result.updated++; }
+    else { l.push(record); records.push(record); result.added++; }
   }
   if (!result.added && !result.updated) return result;
   if (!libSave(l)) return { added: 0, updated: 0, existing: result.existing, failed: true };
@@ -179,17 +182,18 @@ function saveOne(book, how, conf) {
 }
 function libRender() {
   const l = libLoad();
-  $("libtitle").textContent = `Mi biblioteca (${l.length})`;
-  $("lib-csv").disabled = !l.length; $("lib-clear").disabled = !l.length;
-  $("lib-empty").hidden = !!l.length;
-  $("liblist").innerHTML = l.map((x, i) => bookCard(x, i)).join("");
+  const cards = l.map((x, i) => x && typeof x.title === "string" && x.title.trim() ? bookCard(x, i) : "").filter(Boolean);
+  $("libtitle").textContent = `Mi biblioteca (${cards.length})`;
+  $("lib-csv").disabled = !cards.length; $("lib-clear").disabled = !l.length;
+  $("lib-empty").hidden = !!cards.length;
+  $("liblist").innerHTML = cards.join("");
   watchCovers($("liblist"));
   $("liblist").querySelectorAll(".lib-item-actions button").forEach(btn => btn.onclick = () => { const l2 = libLoad(); l2.splice(+btn.dataset.i, 1); libSave(l2); libRender(); });
 }
 function libCsv() {
   const cols = ["titulo","autores","editorial","anio","isbn","paginas","fuente","enlace","identificado_por","fecha_alta"];
   const q = v => { v = String(v ?? ""); return /[",\n\r;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  const rows = libLoad().map(x => [x.title, (x.authors || []).join("; "), x.publisher, x.year, x.isbn, x.pages, x.source, x.url, x.how, x.added].map(q).join(","));
+  const rows = libLoad().filter(x => x && typeof x.title === "string" && x.title.trim()).map(x => [x.title, authorsOf(x).join("; "), x.publisher, x.year, x.isbn, x.pages, x.source, x.url, x.how, x.added].map(q).join(","));
   return "\ufeff" + [cols.join(","), ...rows].join("\r\n") + "\r\n";
 }
 function libDownload() {
@@ -226,7 +230,7 @@ drop.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") 
 ["dragover","dragenter"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("hl"); }));
 ["dragleave","drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("hl"); }));
 drop.addEventListener("drop", e => { if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]); });
-file.addEventListener("change", () => { if (file.files[0]) handleFile(file.files[0]); });
+file.addEventListener("change", () => { const picked = file.files[0]; file.value = ""; if (picked) handleFile(picked); });
 $("form").addEventListener("submit", e => { e.preventDefault(); const q = $("q").value.trim(); if (q) searchText(q); });
 
 // Reduce la imagen para que la subida sea rápida y barata.
@@ -254,21 +258,23 @@ async function handleFile(f) {
     const dataUrl = await shrink(f);
     if (run !== recognition) return;
     $("preview").src = dataUrl; $("preview").hidden = false;
-    if (!AI_ON) { status("El reconocimiento por foto no está activado todavía. Busca por ISBN o título.", true); return; }
-    if (photoMode === "spines") return await handleSpines(dataUrl.split(",")[1], run);
-    status("Leyendo la portada con Gemini…");
-    const info = await readCover(dataUrl.split(",")[1]);
+    if (photoMode === "spines") return await handleSpines(dataUrl, run);
+    status("Leyendo la portada…");
+    let info;
+    try { info = await readCover(dataUrl.split(",")[1], () => run === recognition); }
+    catch { if (run === recognition) await readLocalPhoto(dataUrl, run); return; }
     if (run !== recognition) return;
     const isbn = cleanIsbn(String(info?.isbn || ""));
     const title = typeof info?.title === "string" ? info.title.trim() : "";
     const author = typeof info?.author === "string" ? info.author.trim() : "";
-    if (!normalizeBookText(title) && !isbn) { status("No he podido identificar el libro. Prueba con otra foto o busca por texto.", true); return; }
+    if (!normalizeBookText(title) && !isbn) return await readLocalPhoto(dataUrl, run);
     $("q").value = isbn || [title, author].filter(Boolean).join(" ");
     status(`Detectado: ${[title, author].filter(Boolean).join(" · ") || isbn}. Buscando datos…`);
     let book = isbn ? (await exactIsbn(isbn, undefined, () => run === recognition)).books[0] : null;
     if (!book && title && run === recognition) {
       const books = await titleResults(title, author, () => run === recognition).catch(() => []);
-      book = books.find(b => sameTitle(b.title, title) && (!author || b.authors.some(a => normalizeBookText(a) === normalizeBookText(author))));
+      book = books.find(b => sameTitle(b.title, title) && (!author || authorsOf(b).some(a => normalizeBookText(a) === normalizeBookText(author))));
+      if (book) book = withoutEdition(book);
     }
     if (run !== recognition) return;
     if (book) {
@@ -282,59 +288,154 @@ async function handleFile(f) {
   } catch (e) { if (run === recognition) status(e.message || "Error inesperado.", true); }
 }
 
-const sleep = ms => new Promise(z => setTimeout(z, ms));
-async function postRetry(url, body, label, tries) {
-  let r = null;
-  for (let k = 0; k < tries; k++) {
-    try { r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
-    catch { r = { ok: false, status: 0 }; }
-    if (r.ok || ![0, 500, 502, 503, 504].includes(r.status)) break;
-    if (k < tries - 1) { status(`${label} está saturado, reintentando (${k + 2}/${tries})…`); await sleep(1500 * Math.pow(2, k)); }
-  }
-  return r;
+// A stalled request must not prevent the next provider or the local fallback.
+async function timed(ms, work, signal) {
+  const local = new AbortController();
+  const cancel = () => local.abort();
+  const timer = setTimeout(cancel, ms);
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener("abort", cancel, { once: true });
+  try { return await work(local.signal); }
+  finally { clearTimeout(timer); signal?.removeEventListener("abort", cancel); }
 }
-async function askGemini(prompt, b64) {
-  if (!GEMINI_PROXY_URL) {
-    const r0 = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ parts: [ { text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } } ] }], generationConfig: { responseMimeType: "application/json", temperature: 0 } }) });
-    if (!r0.ok) throw new Error(`Gemini respondió con error ${r0.status}.`);
-    const j0 = await r0.json();
-    try { return JSON.parse((j0?.candidates?.[0]?.content?.parts?.map(p => p.text).join("") || "").replace(/^```json|```$/g, "").trim()); } catch { return null; }
+function aiAnswer(j, wrapped) {
+  const text = j?.candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text || "").join("") || "";
+  const out = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ""));
+  return wrapped && out && typeof out === "object" && "result" in out ? out.result : out;
+}
+async function askGemini(prompt, b64, current, usable) {
+  if (!AI_ON) throw new Error("No hay servicio de IA configurado.");
+  const image = { inline_data: { mime_type: "image/jpeg", data: b64 } };
+  const config = { responseMimeType: "application/json", temperature: 0 };
+  const geminiUrl = GEMINI_PROXY_URL || `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+  async function post(url, body, ms, wrapped = false) {
+    return timed(ms, async signal => {
+      const headers = { "Content-Type": "application/json" };
+      if (!GEMINI_PROXY_URL) headers["x-goog-api-key"] = GEMINI_API_KEY;
+      const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
+      if (!r.ok) throw new Error(`IA: ${r.status}`);
+      const result = aiAnswer(await r.json(), wrapped);
+      if (!usable(result)) throw new Error("La respuesta no contiene una lectura utilizable.");
+      return result;
+    });
   }
-  const gBody = {
-    contents: [{ parts: [ { text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } } ] }],
-    generationConfig: { responseMimeType: "application/json", temperature: 0, thinkingConfig: { thinkingLevel: "low" } }
-  };
-  const orBody = {
-    contents: [{ role: "user", parts: [ { text: prompt + '\n\nFormato obligatorio: un objeto JSON {"result": <la respuesta pedida>} y nada más, sin Markdown.' }, { inline_data: { mime_type: "image/jpeg", data: b64 } } ] }],
-    generationConfig: { responseMimeType: "application/json", temperature: 0 },
-    freeModel: "google/gemma-4-31b-it:free"
-  };
-  let r = await postRetry(GEMINI_PROXY_URL, gBody, "Gemini", 3);
-  let viaOR = false;
-  if (!r.ok) {
-    const gs = r.status;
-    status("Gemini no responde. Probando OpenRouter (modelo gratuito)…");
-    r = await postRetry(GEMINI_PROXY_URL + "openrouter", orBody, "OpenRouter", 2);
-    viaOR = true;
-    if (!r.ok) throw new Error((gs === 429 || r.status === 429) ? "Límite de uso de la IA gratuita alcanzado. Inténtalo más tarde o busca por texto." : `La IA no responde ahora (Gemini ${gs}, OpenRouter ${r.status}). Inténtalo en un minuto o busca por texto.`);
+  try {
+    return await post(geminiUrl, { contents: [{ parts: [{ text: prompt }, image] }],
+      generationConfig: GEMINI_PROXY_URL ? { ...config, thinkingConfig: { thinkingLevel: "low" } } : config }, 7500);
+  } catch (err) {
+    if (!GEMINI_PROXY_URL || !current()) throw err;
+    status("Probando el servicio alternativo de lectura…");
+    return post(GEMINI_PROXY_URL + "openrouter", { contents: [{ role: "user", parts: [{ text: prompt + '\nFormato: {"result": <respuesta>}. Sin Markdown.' }, image] }],
+      generationConfig: config, freeModel: "google/gemma-4-31b-it:free" }, 5000, true);
   }
-  const j = await r.json();
-  const t = j?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
-  let out = null;
-  try { out = JSON.parse(t.replace(/^```json|```$/g, "").trim()); } catch { return null; }
-  if (viaOR && out && !Array.isArray(out) && typeof out === "object" && "result" in out) out = out.result;
-  if (viaOR && out && !Array.isArray(out) && typeof out === "object") { const arr = Object.values(out).find(Array.isArray); if (arr && !("title" in out)) out = arr; }
-  return out;
+}
+function readCover(b64, current) {
+  return askGemini('Esta imagen es la portada (o contraportada) de un libro. Extrae el título, el autor y el ISBN si es visible. Responde solo con JSON: {"title":string|null,"author":string|null,"isbn":string|null}. No inventes datos.', b64, current,
+    info => (typeof info?.title === "string" && normalizeBookText(info.title)) || cleanIsbn(info?.isbn));
 }
 
-function readCover(b64) {
-  return askGemini("Esta imagen es la portada (o contraportada) de un libro. Extrae el título, el autor y el ISBN si es visible. Responde solo con JSON: {\"title\":string|null,\"author\":string|null,\"isbn\":string|null}. No inventes datos.", b64);
+// The OCR engine and its model are served with the app. The image stays in this browser.
+let ocrScript;
+function loadOcr() {
+  if (!ocrScript) ocrScript = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "ocr-tesseract.min.js";
+    script.onload = () => window.Tesseract ? resolve(window.Tesseract) : reject(new Error("OCR no disponible"));
+    script.onerror = () => reject(new Error("OCR no disponible"));
+    document.head.appendChild(script);
+  }).catch(err => { ocrScript = null; throw err; });
+  return ocrScript;
+}
+async function readLocalPhoto(dataUrl, run, spines = false) {
+  const current = () => run === recognition;
+  if (!current()) return;
+  status("La IA no ha podido leer la foto. Leyendo el texto en tu navegador…");
+  let worker, lines;
+  try {
+    lines = await timed(18000, signal => {
+      const abort = new Promise((_, reject) => signal.addEventListener("abort", () => {
+        if (worker) worker.terminate();
+        reject(new Error("Tiempo de lectura agotado"));
+      }, { once: true }));
+      const work = (async () => {
+        const ocr = await loadOcr();
+        if (signal.aborted) throw new Error("Lectura cancelada");
+        worker = await ocr.createWorker("spa", 1, {
+          workerPath: "ocr-worker.min.js", corePath: "ocr-core-lstm.wasm.js", langPath: new URL("./", location.href).href,
+          workerBlobURL: false, errorHandler: rejectWorker
+        });
+        if (signal.aborted) { await worker.terminate(); throw new Error("Lectura cancelada"); }
+        await worker.setParameters({ tessedit_pageseg_mode: ocr.PSM.SPARSE_TEXT });
+        return (await worker.recognize(dataUrl, {}, { text: true, blocks: true })).data;
+      })();
+      let rejectWorker;
+      const workerError = new Promise((_, reject) => { rejectWorker = reject; });
+      return Promise.race([work, abort, workerError]);
+    });
+  } catch {
+    if (current()) status("No se pudo leer la foto ahora. Prueba otra foto o busca por ISBN o título.", true);
+    return;
+  } finally { if (worker) await worker.terminate().catch(() => {}); }
+  if (!current()) return;
+  const extracted = (lines.text || "").split(/\n/).map(s => s.trim()).filter(Boolean);
+  const isbn = extracted.map(cleanIsbn).find(Boolean);
+  if (isbn && !spines) {
+    const { books } = await exactIsbn(isbn, undefined, current);
+    if (!current()) return;
+    if (books.length) {
+      $("q").value = isbn;
+      status("ISBN leído en el navegador.");
+      render(books, { notice: saveOne(books[0], "ISBN leído en foto") });
+      return;
+    }
+  }
+  const paragraphs = (lines.blocks || []).flatMap(b => (b.paragraphs || []).map(p => ({
+    text: (p.lines || []).map(l => l.text.trim()).filter(Boolean).join(" "),
+    size: Math.max(0, ...(p.lines || []).map(l => l.bbox.y1 - l.bbox.y0))
+  }))).sort((a, b) => b.size - a.size).map(p => p.text);
+  const isTitle = text => text.length >= 3 && text.length <= 100 && /[a-záéíóúñàèïòüç]/i.test(text);
+  const joined = extracted.slice(0, -1).map((l, i) => `${l} ${extracted[i + 1]}`);
+  const runs = [...new Set([...paragraphs, ...joined, ...extracted].filter(isTitle))];
+  if (!spines && runs.length) {
+    status("Texto leído. Buscando una ficha para la portada…");
+    const titles = runs.slice(0, 5);
+    const query = titles.map(title => `title:"${title.replace(/["\\]/g, " ")}"`).join(" OR ");
+    const candidates = await timed(6500, signal => olSearch(query, null, signal)).catch(() => []);
+    if (!current()) return;
+    const books = dedupeBooks(candidates.filter(book => titles.some(title => sameTitle(book.title, title))).map(withoutEdition));
+    const read = normalizeBookText(extracted.join(" "));
+    const corroborated = books.filter(b => authorsOf(b).some(a => (` ${read} `).includes(` ${normalizeBookText(a)} `)));
+    if (corroborated.length === 1) {
+      $("q").value = corroborated[0].title;
+      status("Portada leída en el navegador: título y autor coinciden con el catálogo.");
+      render(corroborated, { notice: saveOne(corroborated[0], "foto portada (lectura local)", "con coincidencia") });
+      return;
+    }
+    if (books.length) {
+      status("Portada leída en el navegador. Confirma la ficha antes de guardarla.");
+      render(books, { choose: b => saveOne(b, "foto portada (lectura local)", "confirmada") });
+      return;
+    }
+  }
+  const suggested = extracted.filter(isTitle).slice(0, 12);
+  status(suggested.length ? "Se ha leído texto en el navegador, pero no se ha confirmado ningún libro. Toca una línea para buscarla." : "La foto no tiene texto legible. Prueba con más luz o busca por ISBN o título.", !suggested.length);
+  if (suggested.length) {
+    $("result").innerHTML = `<div class="card"><strong>Texto de la foto</strong><ul class="alts">${suggested.map((t, i) => `<li><button type="button" data-line="${i}">${esc(t)}</button></li>`).join("")}</ul></div>`;
+    $("result").querySelectorAll("button[data-line]").forEach(button => button.onclick = () => {
+      $("q").value = suggested[Number(button.dataset.line)]; searchText($("q").value);
+    });
+  }
 }
 
 // Estantería: lee cada lomo y busca cada libro.
-async function handleSpines(b64, run) {
-  status("Leyendo los lomos con Gemini…");
-  const list = await askGemini("Esta foto muestra libros en una estantería, vistos por el lomo. Lista cada libro de izquierda a derecha con el título y el autor tal como se leen en el lomo. Si un dato no se lee, usa null; no inventes. Responde solo con JSON: [{\"title\":string|null,\"author\":string|null,\"publisher\":string|null}].", b64);
+async function handleSpines(dataUrl, run) {
+  status("Leyendo los lomos…");
+  const current = () => run === recognition;
+  let list;
+  try {
+    list = await askGemini('Esta foto muestra libros en una estantería, vistos por el lomo. Lista cada libro de izquierda a derecha con el título y el autor tal como se leen en el lomo. Si un dato no se lee, usa null; no inventes. Responde solo con JSON: [{"title":string|null,"author":string|null,"publisher":string|null}].', dataUrl.split(",")[1], current,
+      answer => Array.isArray(answer) && answer.some(x => typeof x?.title === "string" && normalizeBookText(x.title)));
+  } catch { if (current()) await readLocalPhoto(dataUrl, run, true); return; }
   if (run !== recognition) return;
   const spines = (Array.isArray(list) ? list : []).filter(x => typeof x?.title === "string" && normalizeBookText(x.title));
   if (!spines.length) { status("No he podido leer ningún lomo. Prueba con una foto más cercana y con buena luz.", true); return; }
@@ -343,10 +444,10 @@ async function handleSpines(b64, run) {
     const sp = spines[i];
     status(`Buscando ${i + 1} de ${spines.length}: ${sp.title}…`);
     let m = [];
-    try { m = await olSearch(sp.title, sp.author); if (!m.length) m = await olSearch([sp.title, sp.author].filter(Boolean).join(" "), null); } catch {}
+    try { m = await titleResults(sp.title, sp.author, current); } catch {}
     if (run !== recognition) return;
-    const match = m.find(b => sameTitle(b.title, sp.title) && (!sp.author || b.authors.some(a => normalizeBookText(a) === normalizeBookText(sp.author))));
-    out.push({ spine: sp, match });
+    const match = m.find(b => sameTitle(b.title, sp.title) && (!sp.author || authorsOf(b).some(a => normalizeBookText(a) === normalizeBookText(sp.author))));
+    out.push({ spine: sp, match: match ? withoutEdition(match) : null });
   }
   const saved = saveBooks(out.map(({ spine, match }) => ({
     book: match || { title: spine.title, authors: spine.author ? [spine.author] : [], publisher: spine.publisher, source: "Lectura de lomo (sin verificar)" },
@@ -364,10 +465,21 @@ async function handleSpines(b64, run) {
       <div class="conf">Lomo: «${esc(o.spine.title)}»${o.spine.author ? " / " + esc(o.spine.author) : ""}</div></div></div>`; }).join("") + `</div>`;
 }
 
-function cleanIsbn(s) { const d = s.replace(/[\s-]/g, ""); return /^(\d{9}[\dXx]|\d{13})$/.test(d) ? d : null; }
+function cleanIsbn(value) {
+  const d = String(value ?? "").normalize("NFKC").replace(/^\s*ISBN(?:[\s-]*(?:10|13)(?=[\s:]))?\s*:?\s*/i, "")
+    .replace(/[\s\u00ad\u200b\u2010-\u2015\u2212-]/g, "").toUpperCase();
+  return /^(\d{9}[\dX]|97[89]\d{10})$/.test(d) ? d : null;
+}
+function validIsbn(isbn) {
+  const digits = [...isbn];
+  if (digits.length === 10) return digits.reduce((sum, d, i) => sum + (d === "X" ? 10 : Number(d)) * (10 - i), 0) % 11 === 0;
+  return digits.reduce((sum, d, i) => sum + Number(d) * (i % 2 === 0 ? 1 : 3), 0) % 10 === 0;
+}
 
 let barcodeSearch;
 function cancelBarcodeSearch() { barcodeSearch?.abort(); barcodeSearch = undefined; }
+const withoutEdition = book => book.source === "Open Library" && /\/works\//.test(book.url || "")
+  ? { ...book, isbn: "", publisher: "", year: "", pages: "", source: "Open Library (obra; edición sin verificar)" } : book;
 const sameTitle = (candidate, title) => normalizeBookText(candidate) === normalizeBookText(title)
   || normalizeBookText(String(candidate).split(":")[0]) === normalizeBookText(title);
 
@@ -378,10 +490,11 @@ async function searchText(q) {
   status("Buscando…");
   try {
     if (isbn) {
+      if (!validIsbn(isbn)) { status("El ISBN tiene un dígito incorrecto. Revísalo o busca por título.", true); return; }
       const { books, serviceFailed } = await exactIsbn(isbn, undefined, current);
       if (!current()) return;
       if (!books.length) {
-        status(serviceFailed ? "No se pudo completar la consulta. Puedes volver a intentarlo." : "No se encontró una ficha confirmada para este ISBN.", true);
+        status(serviceFailed ? "No pudimos confirmar este ISBN: algún catálogo no respondió. Prueba por título o vuelve a intentarlo." : "No se encontró una ficha confirmada para este ISBN. Prueba por título.", true);
         return;
       }
       status("");
@@ -395,10 +508,10 @@ async function searchText(q) {
     const exact = books.filter(b => sameTitle(b.title, q));
     status("");
     if (exact.length === 1) {
-      const book = exact[0];
-      render([book, ...books.filter(b => b !== book)], { notice: saveOne(book, "título escrito"), choose: b => saveOne(b, "búsqueda manual"), selected: book });
+      const book = withoutEdition(exact[0]);
+      render([book, ...books.filter(b => b !== exact[0]).map(withoutEdition)], { notice: saveOne(book, "título escrito"), choose: b => saveOne(b, "búsqueda manual"), selected: book });
     } else {
-      render(books, { choose: b => saveOne(b, "búsqueda manual") });
+      render(books.map(withoutEdition), { choose: b => saveOne(b, "búsqueda manual") });
     }
   } catch (e) { if (current()) status(e.message || "Error de búsqueda.", true); }
 }
@@ -408,19 +521,19 @@ async function exactIsbn(raw, signal, current) {
   const isbn = raw.toUpperCase();
   const canonical = libraryIsbn(isbn);
   const aliases = [...new Set([isbn, canonical, canonical.startsWith("978") && canonical.length === 13 ? toIsbn10(canonical) : null].filter(Boolean))];
+  if (!validIsbn(isbn)) return { books: [], serviceFailed: false };
   let serviceFailed = false;
-  async function get(source) {
-    const local = new AbortController();
-    const abort = () => local.abort();
-    const timeout = setTimeout(abort, 9000);
-    signal?.addEventListener("abort", abort, { once: true });
-    try { return await source(local.signal); }
+  async function get(source, ms = 6500) {
+    try { return await timed(ms, source, signal); }
     catch { if (current()) serviceFailed = true; return []; }
-    finally { clearTimeout(timeout); signal?.removeEventListener("abort", abort); }
   }
-  let books = await get(s => olIsbn(isbn, s));
+  let books = await get(s => olIsbn(isbn, aliases, s));
   if (!books.length && current()) {
-    books = (await get(s => gbSearch(`isbn:${isbn}`, s))).filter(book => aliases.includes(cleanIsbn(String(book.isbn || ""))?.toUpperCase()));
+    const [ol, gb] = await Promise.all([
+      get(s => olEdition(canonical, aliases, s)),
+      get(s => gbSearch(`isbn:${canonical}`, s, aliases))
+    ]);
+    books = ol.length ? ol : gb.filter(book => aliases.includes(book.isbn));
   }
   return { books: dedupeBooks(books).map(book => ({ ...book, isbn: canonical })), serviceFailed };
 }
@@ -471,16 +584,21 @@ function dedupeBooks(list) {
 }
 
 async function titleResults(title, author, current) {
-  let books = await olSearch(title, author).catch(() => []);
-  if (!books.length && current()) books = await gbSearch([title, author].filter(Boolean).join(" "));
+  let openUnavailable = false;
+  let books = await timed(6500, signal => olSearch(title, author, signal)).catch(() => { openUnavailable = true; return []; });
+  if (!books.length && current()) {
+    books = await timed(5000, signal => gbSearch([title, author].filter(Boolean).join(" "), signal))
+      .catch(() => { if (openUnavailable) throw new Error("Los catálogos no responden. Prueba de nuevo en un momento."); return []; });
+  }
   return dedupeBooks(books);
 }
 
-async function olIsbn(isbn, signal) {
-  const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`, { signal });
-  if (!r.ok) { if (signal) throw new Error(`Open Library: ${r.status}`); return []; }
-  const j = await r.json(), d = j["ISBN:" + isbn];
-  if (typeof d?.title !== "string" || !d.title.trim()) return [];
+async function olIsbn(isbn, aliases, signal) {
+  const r = await fetch("https://openlibrary.org/api/books?" + new URLSearchParams({ bibkeys: aliases.map(alias => "ISBN:" + alias).join(","), format: "json", jscmd: "data" }), { signal });
+  if (!r.ok) throw new Error(`Open Library: ${r.status}`);
+  const j = await r.json();
+  const d = aliases.map(alias => j["ISBN:" + alias]).find(d => typeof d?.title === "string" && d.title.trim());
+  if (!d) return [];
   return [{
     title: d.title + (d.subtitle ? ": " + d.subtitle : ""),
     authors: (d.authors || []).map(a => a.name),
@@ -492,11 +610,30 @@ async function olIsbn(isbn, signal) {
   }];
 }
 
-async function olSearch(q, author) {
+async function olEdition(isbn, aliases, signal) {
+  const r = await fetch(`https://openlibrary.org/isbn/${isbn}.json`, { signal });
+  if (r.status === 404) return [];
+  if (!r.ok) throw new Error(`Open Library: ${r.status}`);
+  const d = await r.json();
+  if (!d?.title?.trim() || ![...(d.isbn_10 || []), ...(d.isbn_13 || [])].some(id => aliases.includes(cleanIsbn(id)))) return [];
+  const authorKeys = (d.authors || []).map(a => a.key).filter(key => /^\/authors\/OL\d+A$/.test(key)).slice(0, 4);
+  const authors = (await Promise.all(authorKeys.map(async key => {
+    try { return await timed(2200, async local => {
+      const item = await fetch(`https://openlibrary.org${key}.json`, { signal: local });
+      return item.ok ? (await item.json()).name : null;
+    }, signal); } catch { return null; }
+  }))).filter(Boolean);
+  return [{ title: d.title + (d.subtitle ? ": " + d.subtitle : ""), authors, publisher: (d.publishers || []).join(", "),
+    year: d.publish_date, pages: d.number_of_pages, isbn, subjects: (d.subjects || []).slice(0, 6),
+    cover: d.covers?.[0] > 0 ? `https://covers.openlibrary.org/b/id/${d.covers[0]}-M.jpg` : null,
+    url: /^\/books\/OL\d+M$/.test(d.key) ? "https://openlibrary.org" + d.key : null, source: "Open Library" }];
+}
+
+async function olSearch(q, author, signal) {
   const p = new URLSearchParams({ limit: "12", fields: "key,title,author_name,first_publish_year,publisher,isbn,number_of_pages_median,cover_i,subject,language" });
   p.set(author ? "title" : "q", q); if (author) p.set("author", author);
-  const r = await fetch("https://openlibrary.org/search.json?" + p);
-  if (!r.ok) return [];
+  const r = await fetch("https://openlibrary.org/search.json?" + p, { signal });
+  if (!r.ok) throw new Error(`Open Library: ${r.status}`);
   const j = await r.json();
   return (j.docs || []).map(d => ({
     title: d.title, authors: d.author_name || [], publisher: (d.publisher || []).slice(0, 2).join(", "),
@@ -507,13 +644,15 @@ async function olSearch(q, author) {
   }));
 }
 
-async function gbSearch(q, signal) {
+async function gbSearch(q, signal, aliases) {
   const r = await fetch("https://www.googleapis.com/books/v1/volumes?maxResults=6&q=" + encodeURIComponent(q), { signal });
   if (!r.ok) { if (signal) throw new Error(`Google Books: ${r.status}`); return []; }
   const j = await r.json();
   return (j.items || []).map(i => { const v = i.volumeInfo || {}; const ids = v.industryIdentifiers || [];
+    const isbn = aliases ? ids.map(x => cleanIsbn(x.identifier)).find(id => aliases.includes(id))
+      : (ids.find(x => x.type === "ISBN_13") || ids[0] || {}).identifier;
     return { title: typeof v.title === "string" && v.title.trim() ? v.title + (v.subtitle ? ": " + v.subtitle : "") : "", authors: v.authors || [], publisher: v.publisher,
-      year: v.publishedDate, pages: v.pageCount, isbn: (ids.find(x => x.type === "ISBN_13") || ids[0] || {}).identifier,
+      year: v.publishedDate, pages: v.pageCount, isbn,
       subjects: v.categories || [], cover: v.imageLinks?.thumbnail?.replace("http:", "https:"), url: v.infoLink, source: "Google Books" }; });
 }
 
@@ -548,11 +687,11 @@ function bookCard(b, libraryIndex) {
   const row = (k, v) => v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : "";
   const url = webUrl(b.url);
   const cover = webUrl(b.cover)?.href.replace(/^http:/, "https:") || (saved ? libraryCover(b, url) : "");
-  const authors = (b.authors || []).join(", ");
+  const authors = authorsOf(b).join(", ");
   return `<article class="card book">
     ${cover ? `<img src="${esc(cover)}" alt="Portada de ${esc(b.title)}" referrerpolicy="no-referrer"${saved ? ' loading="lazy"' : ""}>` : ""}
     <div><h2>${esc(b.title)}</h2>${authors ? `<div>${esc(authors)}</div>` : ""}
-    <dl>${row("Editorial", b.publisher)}${row("Año", b.year)}${row("Páginas", b.pages)}${row("ISBN", b.isbn)}${row("Temas", (b.subjects || []).join(", "))}${row("Fuente", b.source)}</dl>
+    <dl>${row("Editorial", b.publisher)}${row("Año", b.year)}${row("Páginas", b.pages)}${row("ISBN", b.isbn)}${row("Temas", (Array.isArray(b.subjects) ? b.subjects : []).join(", "))}${row("Fuente", b.source)}</dl>
     ${url ? `<p><a href="${esc(url.href)}" target="_blank" rel="noopener">Ver ficha completa</a></p>` : ""}
     ${saved ? `<div class="lib-item-actions"><button type="button" class="sec" data-i="${libraryIndex}" aria-label="Quitar ${esc(b.title)} de la biblioteca">Quitar</button></div>` : ""}</div></article>`;
 }
@@ -564,7 +703,7 @@ function render(books, options = {}) {
   let h = bookCard(b);
   if (choose || notice) h += `<div class="card"><p class="note" role="status" id="library-notice">${esc(notice)}</p>${choose ? '<button type="button" id="library-choose">Es este libro</button>' : ""}</div>`;
   if (rest.length) h += `<div class="card"><strong>Otras coincidencias</strong><ul class="alts">${rest.map((x, i) =>
-    `<li><button data-i="${i + 1}">${esc(x.title)}</button> <span class="note">${esc(x.authors.join(", "))} ${x.year ? "· " + esc(x.year) : ""}</span></li>`).join("")}</ul></div>`;
+    `<li><button data-i="${i + 1}">${esc(x.title)}</button> <span class="note">${esc(authorsOf(x).join(", "))} ${x.year ? "· " + esc(x.year) : ""}</span></li>`).join("")}</ul></div>`;
   $("result").innerHTML = h;
   watchCovers($("result"));
   if (choose) $("library-choose").onclick = () => {
