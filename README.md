@@ -21,9 +21,13 @@ El modo "Lomos" lee varios libros de una foto de estantería y busca cada uno en
 1. Pulsa **Escanear código de barras** y permite que el navegador use la cámara. Para activarla desde el móvil, abre la app en el navegador en una página HTTPS.
 2. Enfoca el código completo de la contraportada: las barras en vertical y dentro del marco, con buena luz. Se aceptan códigos EAN-13 con ISBN (978 o 979; no 979-0, que identifica partituras).
 3. La cámara se cierra al leer el ISBN y Book-Lens busca la edición en Open Library o Google Books. Si no se confirma una edición, el ISBN queda en la caja de búsqueda para que puedas copiarlo.
-4. Si no puedes usar la cámara, pulsa **Leer de una foto** y elige una imagen nítida del código. También puedes escribir el ISBN. El escáner no usa IA ni envía las imágenes: solo se consulta el ISBN leído. La búsqueda por código, como la búsqueda manual, no guarda el resultado automáticamente en Mi biblioteca.
+4. Si no puedes usar la cámara, pulsa **Leer de una foto** y elige una imagen nítida del código. También puedes escribir el ISBN. El escáner no usa IA ni envía las imágenes: solo se consulta el ISBN leído.
 
 El lector incluye solo la parte EAN-13 de [ZXing JS 0.21.3](https://github.com/zxing-js/library), con su [licencia](vendor/zxing-LICENSE.txt) y la de [su dependencia](vendor/ts-custom-error-LICENSE.txt). Se sirve con la app, sin CDN. Para regenerarlo, instala `@zxing/library@0.21.3`, `ts-custom-error@3.3.1` y `esbuild@0.28.2` en un directorio temporal, copia allí `vendor/zxing-entry.js` y ejecuta `npx esbuild zxing-entry.js --bundle --minify --format=iife --global-name=BookLensEAN13 --target=es2019 --legal-comments=inline --outfile=/ruta/al/repositorio/vendor/zxing-ean13.min.js`.
+
+## Mi biblioteca
+
+La biblioteca se guarda en el navegador donde usas Book-Lens. Guarda automáticamente los libros identificados por portada o por lomo, las ediciones confirmadas por ISBN (escaneado o escrito) y las búsquedas con una coincidencia clara de título. Una lectura por foto sin ficha de catálogo se indica como no verificada. Si la búsqueda manual es ambigua, abre la ficha correcta y pulsa **Es este libro** para guardarla; las demás coincidencias no se añaden. Puedes quitar libros, vaciar la biblioteca o descargar un CSV. No hay sincronización entre dispositivos.
 
 ## Acceso directo con el icono de Book-Lens
 

@@ -96,9 +96,10 @@ a{color:var(--ac)}
   </section>
   <label class="lb" for="q">Busca por ISBN, título o autor</label>
   <form class="row" id="form">
-    <input type="text" id="q" placeholder="9788437604947 o Rayuela">
+    <input type="text" id="q" placeholder="9788437604947 o Rayuela" aria-describedby="search-save-note">
     <button type="submit">Buscar</button>
   </form>
+  <p class="note" id="search-save-note">Si la coincidencia es clara, se guarda automáticamente en «Mi biblioteca».</p>
 </div>
 
 <div id="result"></div>
@@ -106,7 +107,7 @@ a{color:var(--ac)}
 <section id="lib" aria-labelledby="libtitle">
   <div class="card">
     <strong id="libtitle">Mi biblioteca</strong>
-    <p class="note">Los libros identificados por foto o código de barras se guardan aquí, en este navegador, sin duplicados.</p>
+    <p class="note">Las identificaciones y las búsquedas con una coincidencia clara se guardan aquí, en este navegador, sin duplicados. Si la búsqueda es ambigua, usa «Es este libro» para confirmar la ficha.</p>
     <div class="row">
       <button type="button" id="lib-csv">Descargar CSV</button>
       <button type="button" class="sec" id="lib-clear">Vaciar</button>
@@ -130,7 +131,10 @@ const GEMINI_MODEL = "gemini-3.8-flash";
 
 // Biblioteca: libros identificados, guardados en localStorage.
 const LIB_KEY = "booklens.library.v1";
-const libLoad = () => { try { return JSON.parse(localStorage.getItem(LIB_KEY)) || []; } catch { return []; } };
+const libLoad = () => {
+  try { const records = JSON.parse(localStorage.getItem(LIB_KEY)); return Array.isArray(records) ? records : []; }
+  catch { return []; }
+};
 const libSave = l => { try { localStorage.setItem(LIB_KEY, JSON.stringify(l)); return true; } catch { return false; } };
 function libraryIsbn(value) {
   const isbn = String(value || "").replace(/[\s-]/g, "").toUpperCase();
@@ -141,17 +145,37 @@ function libraryIsbn(value) {
   const sum = [...base].reduce((sum, digit, i) => sum + Number(digit) * (i % 2 ? 3 : 1), 0);
   return base + (10 - sum % 10) % 10;
 }
-const libKey = b => b.isbn ? "i:" + libraryIsbn(b.isbn) : "t:" + ((b.title || "") + "|" + (b.authors || []).join(",")).toLowerCase().replace(/\s+/g, " ").trim();
-const libContains = (l, key) => l.some(x => x.key === key || (key.startsWith("i:") && x.isbn && libKey(x) === key));
-function libAdd(b, how, conf) {
-  if (!b || !b.title) return false;
-  const l = libLoad(), k = libKey(b);
-  if (libContains(l, k)) return false;
-  l.push({ key: k, title: b.title, authors: b.authors || [], publisher: b.publisher || "", year: b.year || "", isbn: b.isbn || "",
-    pages: b.pages || "", source: b.source || "", url: b.url || "", cover: b.cover || "", subjects: b.subjects || [],
-    how: how || "", conf: conf || "", added: new Date().toISOString() });
-  if (!libSave(l)) return false;
-  libRender(); return true;
+const normalizeBookText = value => String(value || "").toLowerCase().normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const bookNameKey = b => `${normalizeBookText(b.title)}|${(b.authors || []).map(normalizeBookText).join(",")}`;
+const libKey = b => b.isbn ? "i:" + libraryIsbn(b.isbn) : "t:" + bookNameKey(b);
+function saveBooks(entries, how) {
+  const l = libLoad();
+  const result = { added: 0, updated: 0, existing: 0, failed: false };
+  for (const { book: b, conf } of entries) {
+    if (!normalizeBookText(b?.title)) continue;
+    const k = libKey(b), name = bookNameKey(b);
+    if (l.some(x => x.key === k || libKey(x) === k)) { result.existing++; continue; }
+    // Distinct ISBNs are distinct editions. Merge a provisional, ISBN-less record only on title and author.
+    const similar = name.endsWith("|") ? [] : l.filter(x => (!x.isbn || !b.isbn) && bookNameKey(x) === name);
+    if (!b.isbn && similar.length) { result.existing++; continue; }
+    const previous = similar.length === 1 ? similar[0] : null;
+    const record = { key: k, title: b.title, authors: b.authors || [], publisher: b.publisher || "", year: b.year || "", isbn: b.isbn || "",
+      pages: b.pages || "", source: b.source || "", url: b.url || "", cover: b.cover || "", subjects: b.subjects || [],
+      how: previous?.how || how, conf: conf || "", added: previous?.added || new Date().toISOString() };
+    if (previous) { l[l.indexOf(previous)] = record; result.updated++; }
+    else { l.push(record); result.added++; }
+  }
+  if (!result.added && !result.updated) return result;
+  if (!libSave(l)) return { added: 0, updated: 0, existing: result.existing, failed: true };
+  libRender();
+  return result;
+}
+function saveOne(book, how, conf) {
+  const saved = saveBooks([{ book, conf }], how);
+  return saved.failed ? "Ficha encontrada, pero el navegador no ha podido guardarla en «Mi biblioteca»."
+    : saved.added ? "Guardado en «Mi biblioteca»."
+    : saved.updated ? "Ficha actualizada en «Mi biblioteca»." : "Este libro ya está en «Mi biblioteca».";
 }
 function libRender() {
   const l = libLoad();
@@ -179,9 +203,14 @@ const $ = id => document.getElementById(id);
 const status = (t, err) => { const s = $("status"); s.textContent = t; s.className = "status" + (err ? " err" : ""); };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
-let mode = "cover";
-function setMode(m) {
+let mode = "cover", recognition = 0;
+function beginRecognition() {
   cancelBarcodeSearch();
+  $("isbn-message").textContent = "";
+  return ++recognition;
+}
+function setMode(m) {
+  beginRecognition();
   mode = m;
   $("m-cover").setAttribute("aria-pressed", m === "cover"); $("m-spines").setAttribute("aria-pressed", m === "spines");
   $("droptxt").textContent = m === "cover" ? "Toca para hacer una foto o elegir una imagen de la portada" : "Toca para hacer una foto de la estantería (lomos legibles, bien iluminados)";
@@ -218,21 +247,39 @@ function shrink(f, max = 1600) {
 }
 
 async function handleFile(f) {
-  cancelBarcodeSearch();
+  const run = beginRecognition(), photoMode = mode;
   $("result").innerHTML = "";
   try {
     status("Preparando la imagen…");
     const dataUrl = await shrink(f);
+    if (run !== recognition) return;
     $("preview").src = dataUrl; $("preview").hidden = false;
     if (!AI_ON) { status("El reconocimiento por foto no está activado todavía. Busca por ISBN o título.", true); return; }
-    if (mode === "spines") return await handleSpines(dataUrl.split(",")[1]);
+    if (photoMode === "spines") return await handleSpines(dataUrl.split(",")[1], run);
     status("Leyendo la portada con Gemini…");
     const info = await readCover(dataUrl.split(",")[1]);
-    if (!info || (!info.title && !info.isbn)) { status("No he podido identificar el libro. Prueba con otra foto o busca por texto.", true); return; }
-    $("q").value = info.isbn || [info.title, info.author].filter(Boolean).join(" ");
-    status(`Detectado: ${[info.title, info.author].filter(Boolean).join(" · ")}. Buscando datos…`);
-    await lookup(info, "foto portada");
-  } catch (e) { status(e.message || "Error inesperado.", true); }
+    if (run !== recognition) return;
+    const isbn = cleanIsbn(String(info?.isbn || ""));
+    const title = typeof info?.title === "string" ? info.title.trim() : "";
+    const author = typeof info?.author === "string" ? info.author.trim() : "";
+    if (!normalizeBookText(title) && !isbn) { status("No he podido identificar el libro. Prueba con otra foto o busca por texto.", true); return; }
+    $("q").value = isbn || [title, author].filter(Boolean).join(" ");
+    status(`Detectado: ${[title, author].filter(Boolean).join(" · ") || isbn}. Buscando datos…`);
+    let book = isbn ? (await exactIsbn(isbn, undefined, () => run === recognition)).books[0] : null;
+    if (!book && title && run === recognition) {
+      const books = await titleResults(title, author, () => run === recognition).catch(() => []);
+      book = books.find(b => sameTitle(b.title, title) && (!author || b.authors.some(a => normalizeBookText(a) === normalizeBookText(author))));
+    }
+    if (run !== recognition) return;
+    if (book) {
+      status("");
+      render([book], { notice: saveOne(book, "foto portada", "con coincidencia") });
+    } else if (normalizeBookText(title)) {
+      const provisional = { title, authors: author ? [author] : [], source: "Lectura de portada (sin verificar)" };
+      status("");
+      render([provisional], { notice: saveOne(provisional, "foto portada", "solo portada") });
+    } else status("No se encontró una ficha confirmada para el ISBN leído.", true);
+  } catch (e) { if (run === recognition) status(e.message || "Error inesperado.", true); }
 }
 
 const sleep = ms => new Promise(z => setTimeout(z, ms));
@@ -285,10 +332,11 @@ function readCover(b64) {
 }
 
 // Estantería: lee cada lomo y busca cada libro.
-async function handleSpines(b64) {
+async function handleSpines(b64, run) {
   status("Leyendo los lomos con Gemini…");
   const list = await askGemini("Esta foto muestra libros en una estantería, vistos por el lomo. Lista cada libro de izquierda a derecha con el título y el autor tal como se leen en el lomo. Si un dato no se lee, usa null; no inventes. Responde solo con JSON: [{\"title\":string|null,\"author\":string|null,\"publisher\":string|null}].", b64);
-  const spines = (Array.isArray(list) ? list : []).filter(x => x && x.title);
+  if (run !== recognition) return;
+  const spines = (Array.isArray(list) ? list : []).filter(x => typeof x?.title === "string" && normalizeBookText(x.title));
   if (!spines.length) { status("No he podido leer ningún lomo. Prueba con una foto más cercana y con buena luz.", true); return; }
   const out = [];
   for (let i = 0; i < spines.length; i++) {
@@ -296,12 +344,18 @@ async function handleSpines(b64) {
     status(`Buscando ${i + 1} de ${spines.length}: ${sp.title}…`);
     let m = [];
     try { m = await olSearch(sp.title, sp.author); if (!m.length) m = await olSearch([sp.title, sp.author].filter(Boolean).join(" "), null); } catch {}
-    out.push({ spine: sp, match: m[0] || null });
+    if (run !== recognition) return;
+    const match = m.find(b => sameTitle(b.title, sp.title) && (!sp.author || b.authors.some(a => normalizeBookText(a) === normalizeBookText(sp.author))));
+    out.push({ spine: sp, match });
   }
-  let added = 0;
-  out.forEach(o => { if (libAdd(o.match || { title: o.spine.title, authors: o.spine.author ? [o.spine.author] : [], publisher: o.spine.publisher }, "foto lomos", o.match ? "con coincidencia" : "solo lomo")) added++; });
-  status(`${spines.length} lomo${spines.length > 1 ? "s" : ""} leído${spines.length > 1 ? "s" : ""}. Revisa los resultados: la lectura de lomos puede fallar. ${added} nuevo${added === 1 ? "" : "s"} en la biblioteca.`);
-  $("result").innerHTML = `<div class="card"><strong>Libros de la estantería</strong>` + out.map((o, i) => {
+  const saved = saveBooks(out.map(({ spine, match }) => ({
+    book: match || { title: spine.title, authors: spine.author ? [spine.author] : [], publisher: spine.publisher, source: "Lectura de lomo (sin verificar)" },
+    conf: match ? "con coincidencia" : "solo lomo"
+  })), "foto lomos");
+  const summary = saved.failed ? "El navegador no ha podido guardar los libros nuevos en «Mi biblioteca»."
+    : `${saved.added} nuevos, ${saved.updated} actualizados y ${saved.existing} ya guardados en «Mi biblioteca».`;
+  status(`${spines.length} ${spines.length === 1 ? "lomo leído" : "lomos leídos"}. Revisa los resultados: la lectura puede fallar. ${summary}`, saved.failed);
+  $("result").innerHTML = `<div class="card"><strong>Libros de la estantería</strong><p class="note" role="status">${esc(summary)}</p>` + out.map((o, i) => {
     const m = o.match;
     return `<div class="spine">${m && m.cover ? `<img src="${esc(m.cover)}" alt="">` : "<div></div>"}<div>
       <div><strong>${i + 1}. ${esc(m ? m.title : o.spine.title)}</strong></div>
@@ -314,61 +368,87 @@ function cleanIsbn(s) { const d = s.replace(/[\s-]/g, ""); return /^(\d{9}[\dXx]
 
 let barcodeSearch;
 function cancelBarcodeSearch() { barcodeSearch?.abort(); barcodeSearch = undefined; }
+const sameTitle = (candidate, title) => normalizeBookText(candidate) === normalizeBookText(title)
+  || normalizeBookText(String(candidate).split(":")[0]) === normalizeBookText(title);
+
 async function searchText(q) {
-  cancelBarcodeSearch();
+  const run = beginRecognition(), current = () => run === recognition;
   $("result").innerHTML = "";
   const isbn = cleanIsbn(q);
-  try { status("Buscando…"); await lookup(isbn ? { isbn } : { title: q }); }
-  catch (e) { status(e.message || "Error de búsqueda.", true); }
+  status("Buscando…");
+  try {
+    if (isbn) {
+      const { books, serviceFailed } = await exactIsbn(isbn, undefined, current);
+      if (!current()) return;
+      if (!books.length) {
+        status(serviceFailed ? "No se pudo completar la consulta. Puedes volver a intentarlo." : "No se encontró una ficha confirmada para este ISBN.", true);
+        return;
+      }
+      status("");
+      render(books, { notice: saveOne(books[0], "ISBN escrito") });
+      return;
+    }
+    const books = await titleResults(q, null, current);
+    if (!current()) return;
+    if (!books.length) { status("No se encontraron resultados.", true); return; }
+    // A search list is not a list of recognized books: only save a clear title match or a confirmed choice.
+    const exact = books.filter(b => sameTitle(b.title, q));
+    status("");
+    if (exact.length === 1) {
+      const book = exact[0];
+      render([book, ...books.filter(b => b !== book)], { notice: saveOne(book, "título escrito"), choose: b => saveOne(b, "búsqueda manual"), selected: book });
+    } else {
+      render(books, { choose: b => saveOne(b, "búsqueda manual") });
+    }
+  } catch (e) { if (current()) status(e.message || "Error de búsqueda.", true); }
 }
 
-// An optical scan identifies one edition. Do not return a fuzzy title match.
-async function searchBarcode(isbn) {
-  cancelBarcodeSearch();
-  const controller = new AbortController();
-  barcodeSearch = controller;
-  const message = $("isbn-message");
-  const update = (text, error = false) => {
-    if (controller.signal.aborted) return;
-    message.textContent = text;
-    message.classList.toggle("err", error);
-  };
-  const isbn10 = isbn.startsWith("978") ? toIsbn10(isbn) : null;
-  const isExact = book => [isbn, isbn10].filter(Boolean).includes(cleanIsbn(String(book.isbn || ""))?.toUpperCase());
-  $("result").innerHTML = "";
-  status("");
-  update(`ISBN leído: ${isbn}. Buscando la ficha…`);
+// Both typed and scanned ISBNs require a catalog record for that exact edition.
+async function exactIsbn(raw, signal, current) {
+  const isbn = raw.toUpperCase();
+  const canonical = libraryIsbn(isbn);
+  const aliases = [...new Set([isbn, canonical, canonical.startsWith("978") && canonical.length === 13 ? toIsbn10(canonical) : null].filter(Boolean))];
   let serviceFailed = false;
   async function get(source) {
     const local = new AbortController();
     const abort = () => local.abort();
     const timeout = setTimeout(abort, 9000);
-    controller.signal.addEventListener("abort", abort, { once: true });
+    signal?.addEventListener("abort", abort, { once: true });
     try { return await source(local.signal); }
-    catch { if (!controller.signal.aborted) serviceFailed = true; return []; }
-    finally { clearTimeout(timeout); controller.signal.removeEventListener("abort", abort); }
+    catch { if (current()) serviceFailed = true; return []; }
+    finally { clearTimeout(timeout); signal?.removeEventListener("abort", abort); }
   }
+  let books = await get(s => olIsbn(isbn, s));
+  if (!books.length && current()) {
+    books = (await get(s => gbSearch(`isbn:${isbn}`, s))).filter(book => aliases.includes(cleanIsbn(String(book.isbn || ""))?.toUpperCase()));
+  }
+  return { books: dedupeBooks(books).map(book => ({ ...book, isbn: canonical })), serviceFailed };
+}
+
+async function searchBarcode(isbn) {
+  const run = beginRecognition();
+  const controller = new AbortController();
+  barcodeSearch = controller;
+  const current = () => run === recognition && !controller.signal.aborted;
+  const message = $("isbn-message");
+  const update = (text, error = false) => {
+    if (!current()) return;
+    message.textContent = text;
+    message.classList.toggle("err", error);
+  };
+  $("result").innerHTML = "";
+  status("");
+  update(`ISBN leído: ${isbn}. Buscando la ficha…`);
   try {
-    let books = await get(signal => olIsbn(isbn, signal));
-    if (!books.length && !controller.signal.aborted) {
-      books = (await get(signal => gbSearch(`isbn:${isbn}`, signal))).filter(isExact);
-    }
-    if (controller.signal.aborted) return;
-    books = dedupeBooks(books);
+    const { books, serviceFailed } = await exactIsbn(isbn, controller.signal, current);
+    if (!current()) return;
     if (!books.length) {
       update(serviceFailed ? `ISBN leído: ${isbn}. No se pudo completar la consulta. Puedes reintentar con «Buscar».` : `ISBN leído: ${isbn}. No hay una ficha confirmada para esta edición en las fuentes consultadas.`, true);
       return;
     }
-    const editions = books.map(book => ({ ...book, isbn }));
-    render(editions);
-    const book = editions[0];
-    if (libContains(libLoad(), libKey(book))) {
-      update(`ISBN leído: ${isbn}. Este libro ya está en tu biblioteca.`);
-    } else if (libAdd(book, "código de barras")) {
-      update(`ISBN leído: ${isbn}. Guardado en «Mi biblioteca».`);
-    } else {
-      update(`ISBN leído: ${isbn}. Ficha encontrada, pero el navegador no ha podido guardarla en «Mi biblioteca».`, true);
-    }
+    const notice = saveOne(books[0], "código de barras");
+    update(`ISBN leído: ${isbn}. Ficha encontrada.`);
+    render(books, { notice });
   } finally {
     if (barcodeSearch === controller) barcodeSearch = undefined;
   }
@@ -390,15 +470,10 @@ function dedupeBooks(list) {
   });
 }
 
-async function lookup({ isbn, title, author }, how) {
-  let books = [];
-  if (isbn) books = dedupeBooks(await olIsbn(isbn));
-  if (!books.length) books = dedupeBooks(await olSearch(isbn ? isbn : title, isbn ? null : author)).slice(0, 6);
-  if (!books.length) books = dedupeBooks(await gbSearch(isbn ? "isbn:" + isbn : [title, author].filter(Boolean).join(" ")));
-  if (!books.length) { status("No se encontraron resultados.", true); return; }
-  status(`${books.length} resultado${books.length > 1 ? "s" : ""}.`);
-  render(books);
-  if (how && libAdd(books[0], how)) status(`${books.length} resultado${books.length > 1 ? "s" : ""}. Guardado en tu biblioteca.`);
+async function titleResults(title, author, current) {
+  let books = await olSearch(title, author).catch(() => []);
+  if (!books.length && current()) books = await gbSearch([title, author].filter(Boolean).join(" "));
+  return dedupeBooks(books);
 }
 
 async function olIsbn(isbn, signal) {
@@ -482,14 +557,26 @@ function bookCard(b, libraryIndex) {
     ${saved ? `<div class="lib-item-actions"><button type="button" class="sec" data-i="${libraryIndex}" aria-label="Quitar ${esc(b.title)} de la biblioteca">Quitar</button></div>` : ""}</div></article>`;
 }
 
-function render(books) {
+function render(books, options = {}) {
   const [b, ...rest] = books;
+  const choose = options.choose && options.selected !== b;
+  const notice = options.notice || (choose ? "Confirma la ficha del libro que buscas. Las otras coincidencias no se guardan solas." : "");
   let h = bookCard(b);
+  if (choose || notice) h += `<div class="card"><p class="note" role="status" id="library-notice">${esc(notice)}</p>${choose ? '<button type="button" id="library-choose">Es este libro</button>' : ""}</div>`;
   if (rest.length) h += `<div class="card"><strong>Otras coincidencias</strong><ul class="alts">${rest.map((x, i) =>
     `<li><button data-i="${i + 1}">${esc(x.title)}</button> <span class="note">${esc(x.authors.join(", "))} ${x.year ? "· " + esc(x.year) : ""}</span></li>`).join("")}</ul></div>`;
   $("result").innerHTML = h;
   watchCovers($("result"));
-  $("result").querySelectorAll(".alts button").forEach(btn => btn.onclick = () => { const i = +btn.dataset.i; render([books[i], ...books.filter((_, k) => k !== i)]); window.scrollTo({ top: 0, behavior: "smooth" }); });
+  if (choose) $("library-choose").onclick = () => {
+    const message = options.choose(b);
+    $("library-notice").textContent = message;
+    if (!message.includes("no ha podido")) $("library-choose").hidden = true;
+  };
+  $("result").querySelectorAll(".alts button").forEach(btn => btn.onclick = () => {
+    const i = +btn.dataset.i;
+    render([books[i], ...books.filter((_, k) => k !== i)], { choose: options.choose, selected: options.selected });
+    $("result").scrollIntoView({ behavior: "smooth" });
+  });
 }
 </script>
 <script src="vendor/zxing-ean13.min.js"></script>
