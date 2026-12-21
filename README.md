@@ -4,9 +4,9 @@ Usa la cámara para fotografiar la portada de un libro y obtén su ficha bibliog
 
 Prototipo de una sola página (`index.html`), sin instalación ni servidor:
 
-1. La foto se reduce en el navegador y se envía a Gemini para leer título, autor e ISBN.
+1. Se reduce la foto en el navegador y se usa Gemini u OpenRouter. Si la IA no devuelve una lectura, se prueba OCR sin enviar la imagen a otro servicio.
 2. Con eso se consulta Open Library (y Google Books como respaldo).
-3. También se puede buscar a mano por ISBN, título o autor, sin Gemini.
+3. El ISBN escrito o escaneado no usa IA: se comprueba el dígito de control y se consulta la edición exacta en Open Library o Google Books. La búsqueda por título o autor puede encontrar una obra sin confirmar una edición.
 
 Demo: https://xesco-tejedor.github.io/Book-Lens/
 
@@ -15,6 +15,10 @@ Demo: https://xesco-tejedor.github.io/Book-Lens/
 La clave de Gemini no está en el código público. La página llama a un pequeño servidor intermedio (proxy) que guarda la clave como secreto; su URL va en la constante `GEMINI_PROXY_URL` de `index.html`. Para uso local puedes poner tu propia clave (https://aistudio.google.com/apikey) en `GEMINI_API_KEY`, sin subirla a ningún repositorio. Sin proxy ni clave, la búsqueda por ISBN, título o autor sigue funcionando.
 
 El modo "Lomos" lee varios libros de una foto de estantería y busca cada uno en Open Library. La lectura de lomos puede fallar: revisa siempre los resultados.
+
+## Lectura local de fotos
+
+La lectura de respaldo usa Tesseract.js 7.0.0, tesseract.js-core 7.0.0 (LSTM) y el modelo español `4.0.0_best_int` de `@tesseract.js-data/spa` 1.0.0. Los archivos `ocr-*` y `spa.traineddata.gz` se sirven con la app y solo se descargan si se necesita esta lectura. Licencias: [Tesseract](ocr-LICENSE.txt) y [modelo](ocr-data-LICENSE.txt). Solo se consulta el texto leído, no la imagen. Cuando el texto no basta para confirmar una obra, puedes escoger una línea para buscarla. La lectura local de lomos muestra el texto que pudo leer, no da por válidos libros dudosos.
 
 ## Leer el código de barras ISBN
 
