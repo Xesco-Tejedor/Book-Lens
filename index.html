@@ -491,10 +491,10 @@ async function searchText(q) {
   try {
     if (isbn) {
       if (!validIsbn(isbn)) { status("El ISBN tiene un dígito incorrecto. Revísalo o busca por título.", true); return; }
-      const { books, serviceFailed } = await exactIsbn(isbn, undefined, current);
+      const { books, unavailable } = await exactIsbn(isbn, undefined, current);
       if (!current()) return;
       if (!books.length) {
-        status(serviceFailed ? "No pudimos confirmar este ISBN: algún catálogo no respondió. Prueba por título o vuelve a intentarlo." : "No se encontró una ficha confirmada para este ISBN. Prueba por título.", true);
+        status(isbnNoMatch(unavailable), true);
         return;
       }
       status("");
@@ -516,26 +516,33 @@ async function searchText(q) {
   } catch (e) { if (current()) status(e.message || "Error de búsqueda.", true); }
 }
 
+function isbnNoMatch(unavailable) {
+  if (unavailable.openLibrary && unavailable.googleBooks) return "No se pudo completar la consulta a Open Library ni a Google Books. Vuelve a intentarlo más tarde.";
+  if (unavailable.googleBooks) return "Open Library no confirmó este ISBN y no se pudo consultar Google Books. Prueba por título y autor.";
+  if (unavailable.openLibrary) return "Google Books no confirmó este ISBN y no se pudo completar la consulta a Open Library. Prueba por título y autor.";
+  return "Open Library y Google Books no encontraron una ficha confirmada para esta edición. Prueba por título y autor.";
+}
+
 // Both typed and scanned ISBNs require a catalog record for that exact edition.
 async function exactIsbn(raw, signal, current) {
   const isbn = raw.toUpperCase();
   const canonical = libraryIsbn(isbn);
   const aliases = [...new Set([isbn, canonical, canonical.startsWith("978") && canonical.length === 13 ? toIsbn10(canonical) : null].filter(Boolean))];
-  if (!validIsbn(isbn)) return { books: [], serviceFailed: false };
-  let serviceFailed = false;
-  async function get(source, ms = 6500) {
-    try { return await timed(ms, source, signal); }
-    catch { if (current()) serviceFailed = true; return []; }
+  const unavailable = { openLibrary: false, googleBooks: false };
+  if (!validIsbn(isbn)) return { books: [], unavailable };
+  async function get(catalog, source) {
+    try { return await timed(6500, source, signal); }
+    catch { if (current()) unavailable[catalog] = true; return []; }
   }
-  let books = await get(s => olIsbn(isbn, aliases, s));
+  let books = await get("openLibrary", s => olIsbn(isbn, aliases, s));
   if (!books.length && current()) {
     const [ol, gb] = await Promise.all([
-      get(s => olEdition(canonical, aliases, s)),
-      get(s => gbSearch(`isbn:${canonical}`, s, aliases))
+      get("openLibrary", s => olEdition(canonical, aliases, s)),
+      get("googleBooks", s => gbSearch(`isbn:${canonical}`, s, aliases))
     ]);
     books = ol.length ? ol : gb.filter(book => aliases.includes(book.isbn));
   }
-  return { books: dedupeBooks(books).map(book => ({ ...book, isbn: canonical })), serviceFailed };
+  return { books: dedupeBooks(books).map(book => ({ ...book, isbn: canonical })), unavailable };
 }
 
 async function searchBarcode(isbn) {
@@ -553,10 +560,10 @@ async function searchBarcode(isbn) {
   status("");
   update(`ISBN leído: ${isbn}. Buscando la ficha…`);
   try {
-    const { books, serviceFailed } = await exactIsbn(isbn, controller.signal, current);
+    const { books, unavailable } = await exactIsbn(isbn, controller.signal, current);
     if (!current()) return;
     if (!books.length) {
-      update(serviceFailed ? `ISBN leído: ${isbn}. No se pudo completar la consulta. Puedes reintentar con «Buscar».` : `ISBN leído: ${isbn}. No hay una ficha confirmada para esta edición en las fuentes consultadas.`, true);
+      update(`ISBN leído: ${isbn}. ${isbnNoMatch(unavailable)}`, true);
       return;
     }
     const notice = saveOne(books[0], "código de barras");
@@ -645,7 +652,9 @@ async function olSearch(q, author, signal) {
 }
 
 async function gbSearch(q, signal, aliases) {
-  const r = await fetch("https://www.googleapis.com/books/v1/volumes?maxResults=6&q=" + encodeURIComponent(q), { signal });
+  const booksUrl = new URL("/google-books", GEMINI_PROXY_URL);
+  booksUrl.searchParams.set("q", q);
+  const r = await fetch(booksUrl, { signal });
   if (!r.ok) { if (signal) throw new Error(`Google Books: ${r.status}`); return []; }
   const j = await r.json();
   return (j.items || []).map(i => { const v = i.volumeInfo || {}; const ids = v.industryIdentifiers || [];
