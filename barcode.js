@@ -6,6 +6,7 @@
   const panel = el('isbn-live'), video = el('isbn-video'), cancel = el('isbn-cancel');
   const message = el('isbn-message');
   const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   let stream, timer, attempt = 0, running = false;
 
   function say(text, error = false) {
@@ -38,20 +39,48 @@
     return [...value].reduce((sum, digit, i) => sum + Number(digit) * (i % 2 ? 3 : 1), 0) % 10 === 0;
   }
 
-  function decode(source, w, h, rotated = false, full = false) {
-    const factor = Math.min(1, (full ? 1600 : 1024) / Math.max(w, h));
-    w = Math.max(1, Math.round(w * factor));
-    h = Math.max(1, Math.round(h * factor));
-    const width = rotated ? h : w, height = rotated ? w : h;
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.resetTransform();
+  // Scan the full view and then the marked area at higher detail. Alternate tilted
+  // passes across frames instead of rotating every frame (which slows down phones).
+  const whole = [0, 0, 1, 1], guide = [.07, .22, .86, .56], closeup = [.32, .33, .36, .34];
+  const livePasses = [
+    [whole, 0, false, 1024], [guide, 0, true, 1440], [closeup, 0, true, 900, 2],
+    [whole, 90, true, 1120],
+    [guide, 22, true, 1200], [guide, -22, true, 1200],
+    [guide, 10, true, 1200], [guide, -10, true, 1200], [whole, 0, true, 1440]
+  ];
+  const pause = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  function decode(source, sourceW, sourceH, [crop, degrees, full, limit, magnify = 1]) {
+    const [left, top, width, height] = crop;
+    const sw = width * sourceW, sh = height * sourceH;
+    const scale = Math.min(magnify, limit / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
+    const radians = degrees * Math.PI / 180;
+    const sin = Math.abs(Math.sin(radians)), cos = Math.abs(Math.cos(radians));
+    const outW = Math.ceil(w * cos + h * sin - 1e-9);
+    const outH = Math.ceil(w * sin + h * cos - 1e-9);
+    if (canvas.width !== outW) canvas.width = outW;
+    if (canvas.height !== outH) canvas.height = outH;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, width, height);
-    if (rotated) { ctx.translate(width, 0); ctx.rotate(Math.PI / 2); }
-    ctx.drawImage(source, 0, 0, w, h);
-    return BookLensEAN13.read(ctx, width, height, full);
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.translate(outW / 2, outH / 2);
+    ctx.rotate(radians);
+    ctx.drawImage(source, left * sourceW, top * sourceH, sw, sh, -w / 2, -h / 2, w, h);
+    return BookLensEAN13.read(ctx, outW, outH, full);
+  }
+
+  function* photoPasses() {
+    yield [whole, 0, true, 1800];
+    yield [whole, 90, true, 1600];
+    yield [closeup, 0, true, 1000, 2];
+    yield [closeup, 0, true, 1400, 3];
+    // Cover all four corners and the middle at a higher effective resolution.
+    const tiles = [[.2, .2, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6], [0, 0, .6, .6], [.4, 0, .6, .6]];
+    for (const tile of tiles) yield [tile, 0, true, 1800];
+    for (const angle of [22, -22, 10, -10, 90]) {
+      for (const tile of [whole, ...tiles]) yield [tile, angle, true, 1400];
+    }
   }
 
   function found(value) {
@@ -68,6 +97,7 @@
       return;
     }
     stop();
+    cancelBarcodeSearch();
     const id = attempt;
     running = true;
     button.disabled = true;
@@ -78,7 +108,7 @@
     say('Esperando permiso para usar la cámara…');
     try {
       const current = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
-        facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }
+        facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }
       } });
       if (id !== attempt) { current.getTracks().forEach(track => track.stop()); return; }
       stream = current;
@@ -87,12 +117,18 @@
         stop();
         say('La cámara se ha interrumpido. Puedes volver a abrirla o elegir una foto.', true);
       }));
+      const track = current.getVideoTracks()[0];
+      try {
+        if (track?.getCapabilities?.().focusMode?.includes('continuous')) {
+          track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+        }
+      } catch { /* Keep scanning if the camera does not expose focus controls. */ }
       video.srcObject = current;
       await video.play();
       if (id !== attempt) return;
-      say('Coloca las barras dentro del marco, con buena luz y sin reflejos.');
+      say('Centra el código entero en el marco. Si se ve pequeño, acerca el libro.');
       const began = performance.now();
-      let last = '', lastAt = 0, otherCode = false;
+      let last = '', lastAt = 0, otherCode = false, pass = 0, confirmPass = null;
       const step = () => {
         if (id !== attempt) return;
         const now = performance.now();
@@ -104,17 +140,19 @@
         }
         try {
           if (video.readyState >= 2 && video.videoWidth > 0) {
-            // ZXing checks the centre rows first, around the alignment guide.
             const w = video.videoWidth, h = video.videoHeight;
-            const value = decode(video, w, h);
+            const strategy = confirmPass || livePasses[pass++ % livePasses.length];
+            confirmPass = null;
+            const value = decode(video, w, h, strategy);
             if (acceptedISBN(value)) {
-              if (last === value && now - lastAt < 1100) return found(value);
+              if (last === value && now - lastAt < 2200) return found(value);
               last = value; lastAt = now;
+              confirmPass = strategy;
             } else if (value && !otherCode) {
               otherCode = true;
               say('Ese código no es un ISBN. Busca en la contraportada un código que empiece por 978 o 979.');
             } else if (!otherCode && now - began > 8000) {
-              say('Aún no se lee. Gira el libro para que las barras queden verticales, acércalo un poco y evita reflejos.');
+              say('Aún no se lee. Acerca el libro hasta llenar el marco sin cortar las barras y evita reflejos.');
             }
           }
         } catch {
@@ -140,6 +178,7 @@
 
   async function fromImage(file) {
     stop();
+    cancelBarcodeSearch();
     const id = attempt;
     running = true;
     say('Leyendo el código de la foto…');
@@ -150,11 +189,16 @@
       await image.decode();
       if (id !== attempt) return;
       const { naturalWidth: w, naturalHeight: h } = image;
-      let code = decode(image, w, h, false, true);
-      if (!acceptedISBN(code)) code = decode(image, w, h, true, true) || code;
-      if (acceptedISBN(code)) return found(code);
+      let otherCode = false;
+      for (const strategy of photoPasses()) {
+        await pause();
+        if (id !== attempt) return;
+        const code = decode(image, w, h, strategy);
+        if (acceptedISBN(code)) return found(code);
+        if (code) otherCode = true;
+      }
       stop();
-      say(code ? 'El código leído no es un ISBN. Busca otro en la contraportada.' : 'No se ha leído ningún ISBN. Elige una foto nítida en la que se vea el código entero, o escríbelo.', true);
+      say(otherCode ? 'El código leído no es un ISBN. Busca otro en la contraportada.' : 'No se ha leído ningún ISBN. Elige una foto nítida en la que se vea el código entero, o escríbelo.', true);
     } catch {
       if (id !== attempt) return;
       stop();
